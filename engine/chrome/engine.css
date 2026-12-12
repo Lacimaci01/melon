@@ -1,0 +1,28 @@
+@namespace url("http://www.mozilla.org/keymaster/gatekeeper/there.is.only.xul");
+
+:root {
+  /* Matches melon.exe's content background so resizes never flash white. */
+  background-color: #1b1b1d;
+  appearance: none;
+  margin: 0;
+  padding: 0;
+}
+
+#browsers {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+
+/* All browsers share one cell of the stack; only the selected one is visible.
+   Inactive browsers keep their frame loader (and page state) alive but stop
+   painting (renderLayers=false) and run throttled (docShellIsActive=false). */
+#browsers > browser {
+  min-width: 0;
+  min-height: 0;
+  visibility: hidden;
+}
+
+#browsers > browser[melon-selected] {
+  visibility: visible;
+}

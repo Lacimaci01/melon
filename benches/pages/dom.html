@@ -1,0 +1,13 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Bench DOM</title>
+<style>body{font-family:Segoe UI,sans-serif;margin:2em auto;max-width:60em;line-height:1.5;color:#222;background:#fafafa}li{padding:1px 0}</style>
+</head><body>
+<h1>Bench DOM</h1><ul id=list></ul>
+<script>
+const words = ["gecko", "melon", "browser", "engine", "window", "tab", "memory", "process", "render", "layout", "paint", "script", "style", "frame", "network", "cache", "cookie", "history", "bookmark", "session", "restore", "thread", "message", "event", "focus", "input", "text", "font", "image", "table", "column", "row", "grid", "flex", "block", "inline", "scroll", "zoom", "search", "address", "query", "result"];
+const ul = document.getElementById('list'); const frag = document.createDocumentFragment();
+let s = 11; const r = () => (s = (s * 1103515245 + 12345) % 2147483648) / 2147483648;
+for (let i = 0; i < 5000; i++) { const li = document.createElement('li'); li.textContent = i + ' ' + words[Math.floor(r()*words.length)] + ' ' + words[Math.floor(r()*words.length)]; frag.appendChild(li); }
+ul.appendChild(frag);
+</script>
+</body></html>

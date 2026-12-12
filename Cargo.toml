@@ -1,0 +1,57 @@
+[package]
+name = "melon"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+description = "Melon: a fast, minimal desktop web browser with a native Rust UI and the Gecko engine"
+publish = false
+build = "build.rs"
+
+[lib]
+name = "melon"
+path = "src/lib.rs"
+
+[[bin]]
+name = "melon"
+path = "src/main.rs"
+
+[[bench]]
+name = "core"
+harness = false
+
+[dependencies]
+rusqlite = { version = "0.40.2", features = ["bundled"] }
+serde_json = "1.0.157"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.101.0", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_Security",
+    "Win32_Security_Cryptography",
+    "Win32_System_DataExchange",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_JobObjects",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_Ole",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Threading",
+    "Win32_System_Time",
+    "Win32_UI_Controls",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[profile.bench]
+debug = false

@@ -1,0 +1,12 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Bench canvas</title>
+<style>body{font-family:Segoe UI,sans-serif;margin:2em auto;max-width:60em;line-height:1.5;color:#222;background:#fafafa}</style>
+</head><body>
+<h1>Bench canvas</h1><canvas id=c width=960 height=600></canvas>
+<script>
+const c = document.getElementById('c').getContext('2d');
+let s = 7; const r = () => (s = (s * 1103515245 + 12345) % 2147483648) / 2147483648;
+for (let i = 0; i < 20000; i++) { c.fillStyle = `hsl(${Math.floor(r()*360)},60%,50%)`; c.fillRect(r()*960, r()*600, 2 + r()*8, 2 + r()*8); }
+c.font = '48px Segoe UI'; c.fillStyle = '#000'; c.fillText('Melon bench', 40, 80);
+</script>
+</body></html>

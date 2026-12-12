@@ -1,0 +1,68 @@
+<?xml version="1.0"?>
+<!-- Melon engine window. It has no visible browser UI: melon.exe reparents this
+     window into its content area and draws all chrome natively. Each live tab
+     is one remote <browser> inside #browsers; only the selected one is shown. -->
+<!DOCTYPE window>
+<window xmlns="http://www.mozilla.org/keymaster/gatekeeper/there.is.only.xul"
+        xmlns:html="http://www.w3.org/1999/xhtml"
+        id="melon-engine"
+        windowtype="melon:engine"
+        title="Melon Engine"
+        width="800" height="600">
+  <html:link rel="stylesheet" href="chrome://melon-engine/content/engine.css"/>
+  <script src="chrome://global/content/customElements.js"/>
+  <script src="chrome://melon-engine/content/engine.js"/>
+
+  <!-- Browser shortcuts that must work while a page has focus. "reserved"
+       keys are handled before content can call preventDefault(). Each one is
+       forwarded to melon.exe, which owns the action. -->
+  <keyset id="melon-keys">
+    <key id="k-new-tab" modifiers="accel" key="T" reserved="true" melon-shortcut="new_tab"/>
+    <key id="k-close-tab" modifiers="accel" key="W" reserved="true" melon-shortcut="close_tab"/>
+    <key id="k-close-tab-f4" modifiers="accel" keycode="VK_F4" reserved="true" melon-shortcut="close_tab"/>
+    <key id="k-next-tab" modifiers="accel" keycode="VK_TAB" reserved="true" melon-shortcut="next_tab"/>
+    <key id="k-prev-tab" modifiers="accel,shift" keycode="VK_TAB" reserved="true" melon-shortcut="prev_tab"/>
+    <key id="k-next-tab-pgdn" modifiers="accel" keycode="VK_PAGE_DOWN" reserved="true" melon-shortcut="next_tab"/>
+    <key id="k-prev-tab-pgup" modifiers="accel" keycode="VK_PAGE_UP" reserved="true" melon-shortcut="prev_tab"/>
+    <key id="k-tab-1" modifiers="accel" key="1" reserved="true" melon-shortcut="select_tab_1"/>
+    <key id="k-tab-2" modifiers="accel" key="2" reserved="true" melon-shortcut="select_tab_2"/>
+    <key id="k-tab-3" modifiers="accel" key="3" reserved="true" melon-shortcut="select_tab_3"/>
+    <key id="k-tab-4" modifiers="accel" key="4" reserved="true" melon-shortcut="select_tab_4"/>
+    <key id="k-tab-5" modifiers="accel" key="5" reserved="true" melon-shortcut="select_tab_5"/>
+    <key id="k-tab-6" modifiers="accel" key="6" reserved="true" melon-shortcut="select_tab_6"/>
+    <key id="k-tab-7" modifiers="accel" key="7" reserved="true" melon-shortcut="select_tab_7"/>
+    <key id="k-tab-8" modifiers="accel" key="8" reserved="true" melon-shortcut="select_tab_8"/>
+    <key id="k-tab-last" modifiers="accel" key="9" reserved="true" melon-shortcut="select_tab_last"/>
+    <key id="k-focus-url" modifiers="accel" key="L" reserved="true" melon-shortcut="focus_address"/>
+    <key id="k-focus-url-alt" modifiers="alt" key="D" reserved="true" melon-shortcut="focus_address"/>
+    <key id="k-focus-url-f6" keycode="VK_F6" reserved="true" melon-shortcut="focus_address"/>
+    <key id="k-search" modifiers="accel" key="K" reserved="true" melon-shortcut="focus_search"/>
+    <key id="k-reload" keycode="VK_F5" melon-shortcut="reload"/>
+    <key id="k-reload-r" modifiers="accel" key="R" melon-shortcut="reload"/>
+    <key id="k-reload-hard" modifiers="accel" keycode="VK_F5" melon-shortcut="reload_bypass"/>
+    <key id="k-reload-hard-r" modifiers="accel,shift" key="R" melon-shortcut="reload_bypass"/>
+    <key id="k-back" modifiers="alt" keycode="VK_LEFT" melon-shortcut="back"/>
+    <key id="k-forward" modifiers="alt" keycode="VK_RIGHT" melon-shortcut="forward"/>
+    <key id="k-stop" keycode="VK_ESCAPE" melon-shortcut="stop"/>
+    <key id="k-reopen" modifiers="accel,shift" key="T" reserved="true" melon-shortcut="reopen_tab"/>
+    <key id="k-bookmark" modifiers="accel" key="D" melon-shortcut="bookmark"/>
+    <key id="k-history" modifiers="accel" key="H" melon-shortcut="history"/>
+    <key id="k-downloads" modifiers="accel" key="J" melon-shortcut="downloads"/>
+    <key id="k-private" modifiers="accel,shift" key="P" reserved="true" melon-shortcut="private_window"/>
+    <key id="k-new-window" modifiers="accel" key="N" reserved="true" melon-shortcut="new_window"/>
+    <key id="k-zoom-in" modifiers="accel" key="=" melon-shortcut="zoom_in"/>
+    <key id="k-zoom-in-plus" modifiers="accel" key="+" melon-shortcut="zoom_in"/>
+    <key id="k-zoom-out" modifiers="accel" key="-" melon-shortcut="zoom_out"/>
+    <key id="k-zoom-reset" modifiers="accel" key="0" melon-shortcut="zoom_reset"/>
+    <key id="k-find" modifiers="accel" key="F" melon-shortcut="find"/>
+    <key id="k-print" modifiers="accel" key="P" melon-shortcut="print"/>
+    <key id="k-fullscreen" keycode="VK_F11" melon-shortcut="fullscreen"/>
+    <key id="k-view-source" modifiers="accel" key="U" melon-shortcut="view_source"/>
+  </keyset>
+
+  <popupset id="mainPopupSet">
+    <tooltip id="aHTMLTooltip" page="true"/>
+  </popupset>
+
+  <stack id="browsers" flex="1"/>
+</window>
