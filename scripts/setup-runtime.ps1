@@ -14,11 +14,13 @@
 #>
 param(
     [string]$Version = "153.9.0esr",
-    [string]$RuntimeDir = (Join-Path $PSScriptRoot "..\runtime\gecko")
+    [string]$RuntimeDir = ""
 )
 
 $ErrorActionPreference = "Stop"
-$repo = Resolve-Path (Join-Path $PSScriptRoot "..")
+# Windows PowerShell 5.1 may leave $PSScriptRoot empty in parameter defaults.
+$repo = Resolve-Path (Join-Path (Split-Path -Parent $MyInvocation.MyCommand.Path) "..")
+if (-not $RuntimeDir) { $RuntimeDir = Join-Path $repo "runtime\gecko" }
 $RuntimeDir = [System.IO.Path]::GetFullPath($RuntimeDir)
 
 if (-not (Test-Path (Join-Path $RuntimeDir "firefox.exe"))) {

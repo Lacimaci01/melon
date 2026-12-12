@@ -7,11 +7,16 @@
   Uses the local pages in benches\pages (no network), so runs are repeatable.
 
   Measured the same way for both browsers, from outside the process:
-    * startup_window_ms   process start until a visible top-level window
-    * startup_page_ms     process start until the window title shows the
-                          first page's title (page loaded and committed)
-    * memory, 1 tab       process tree memory 3 s after the first page
-    * memory, 8 tabs      process tree memory with the 8 pages loaded
+    * startup to window      process start until a visible top-level window
+    * startup to first page  process start until the window title shows the
+                             first page's title (page loaded and committed)
+    * memory, 1 tab          process tree memory 3 s after the first page
+    * open tab               3 s after the first page, the other 7 pages
+                             opened one by one through a
+                             second instance of the browser, which hands the
+                             URL to the running one (new foreground tab);
+                             timed until the window shows that page's title
+    * memory, 8 tabs         process tree memory 3 s after the 8th page
 
   Process tree memory sums every process the browser started (Melon: melon.exe
   + the Gecko processes; Firefox: launcher + browser + content processes).
@@ -20,13 +25,9 @@
   process and so overstates physical use. Both browsers are measured with the
   same Win32 counters (GetProcessMemoryInfo).
 
-  Method difference, by necessity: Firefox loads all tabs given on its command
-  line, Melon loads background tabs only when shown. So the 8-tab number for
-  Firefox comes from a launch with 8 URLs (sampled 6 s after the first page
-  shows), and Melon's from its built-in benchmark mode (melon --bench), which
-  opens and loads 8 tabs one after another and samples 1.5 s after the last
-  load. Melon's report also has navigation, tab switching, session restore and
-  shutdown timings, for which the baseline has no external equivalent.
+  Melon's built-in benchmark (melon --bench) then adds what has no external
+  equivalent: navigation, tab switching, session restore and shutdown times,
+  and memory sampled from inside.
 
   The first launch of each browser creates its profile and is not counted.
 
@@ -37,21 +38,26 @@
 param(
     [int]$Runs = 5,
     [int]$DetailRuns = 3,
-    [string]$Melon = (Join-Path $PSScriptRoot "..\target\release\melon.exe"),
-    [string]$Firefox = (Join-Path $PSScriptRoot "..\runtime\gecko\firefox.exe"),
-    [string]$OutDir = (Join-Path $PSScriptRoot "..\target\bench")
+    [string]$Melon = "",
+    [string]$Firefox = "",
+    [string]$OutDir = ""
 )
 
 $ErrorActionPreference = "Stop"
-$repo = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot ".."))
+# Windows PowerShell 5.1 may leave $PSScriptRoot empty in parameter defaults.
+$repo = [System.IO.Path]::GetFullPath((Join-Path (Split-Path -Parent $MyInvocation.MyCommand.Path) ".."))
+if (-not $Melon) { $Melon = Join-Path $repo "target\release\melon.exe" }
+if (-not $Firefox) { $Firefox = Join-Path $repo "runtime\gecko\firefox.exe" }
+if (-not $OutDir) { $OutDir = Join-Path $repo "target\bench" }
 $Melon = [System.IO.Path]::GetFullPath($Melon)
 $Firefox = [System.IO.Path]::GetFullPath($Firefox)
 if (-not (Test-Path $Melon)) { throw "Melon not found at $Melon. Run: cargo build --release" }
 if (-not (Test-Path $Firefox)) { throw "Gecko runtime not found at $Firefox. Run: scripts\setup-runtime.ps1" }
 
 $order = "article", "table", "layout", "svg", "canvas", "dom", "form", "images"
+$titles = "Bench article", "Bench table", "Bench layout", "Bench SVG", "Bench canvas", "Bench DOM", "Bench form", "Bench images"
 $pages = $order | ForEach-Object { "file:///" + ((Join-Path $repo "benches\pages\$_.html") -replace '\\', '/') }
-$firstTitle = "Bench article"
+$firstTitle = $titles[0]
 
 $stamp = Get-Date -Format "yyyyMMdd-HHmmss"
 $work = Join-Path ([System.IO.Path]::GetFullPath($OutDir)) $stamp
@@ -153,6 +159,21 @@ public static class BenchProbe {
         return new long[] { p.Id, win, page };
     }
 
+    // Runs a second instance (which hands its URL to the running browser) and
+    // returns the ms until a window of root's tree shows needle; -1 on timeout.
+    public static long OpenAndWait(uint root, string exe, string args, string needle, int timeoutMs) {
+        var sw = Stopwatch.StartNew();
+        using (Process.Start(new ProcessStartInfo(exe, args) { UseShellExecute = false })) { }
+        var pids = Tree(root);
+        int tick = 0;
+        while (sw.ElapsedMilliseconds < timeoutMs) {
+            if (tick++ % 25 == 0) pids = Tree(root);
+            if (Windows(pids, needle).Count > 0) return sw.ElapsedMilliseconds;
+            Thread.Sleep(2);
+        }
+        return -1;
+    }
+
     // Asks every visible top-level window of the tree to close until the root
     // exits (a browser still starting up may drop the first request); kills
     // the tree on timeout.
@@ -196,6 +217,38 @@ function Measure-Launch([string]$exe, [string]$launchArgs, [int]$settleMs) {
     [ordered]@{ window_ms = $r[1]; page_ms = $r[2]; memory = $mem; clean_exit = $clean }
 }
 
+# Starts the browser with the first page, then opens the other pages one by
+# one through a second instance (both browsers hand the URL to the running
+# instance, which opens it in a new foreground tab). Records each open until
+# the window shows the page's title, then memory with every tab loaded.
+function Measure-Tabs([string]$exe, [string]$firstArgs, [string]$openArgs, [int]$settleMs) {
+    $r = [BenchProbe]::Launch($exe, "$firstArgs $(Quote $pages[0])", $firstTitle, 60000)
+    $procId = [uint32]$r[0]
+    $opens = @(); $mem = $null
+    if ($r[2] -ge 0) {
+        # Firefox accepts URLs from a second instance only once its startup
+        # has finished; both browsers get the same pause.
+        Start-Sleep -Milliseconds $settleMs
+        for ($k = 1; $k -lt $pages.Count; $k++) {
+            $ms = [BenchProbe]::OpenAndWait($procId, $exe, "$openArgs $(Quote $pages[$k])", $titles[$k], 10000)
+            if ($ms -lt 0) {
+                # One retry so the 8-tab memory sample has every tab; the
+                # retried open is not timed.
+                $retry = [BenchProbe]::OpenAndWait($procId, $exe, "$openArgs $(Quote $pages[$k])", $titles[$k], 20000)
+                Write-Warning "$([System.IO.Path]::GetFileName($exe)): '$($titles[$k])' not seen within 10 s; retry: $retry ms"
+            }
+            $opens += $ms
+        }
+        Start-Sleep -Milliseconds $settleMs
+        $m = [BenchProbe]::Memory($procId)
+        $mem = [ordered]@{ working_set_mb = [math]::Round($m[0] / 1MB, 1); private_mb = [math]::Round($m[1] / 1MB, 1); processes = $m[2] }
+    } else {
+        Write-Warning "$([System.IO.Path]::GetFileName($exe)): first page not seen within 60 s"
+    }
+    $clean = [BenchProbe]::Close($procId, 20000)
+    [ordered]@{ open_tab_ms = $opens; memory = $mem; clean_exit = $clean }
+}
+
 # ---------------- Firefox baseline profile ----------------
 $ffProfile = Join-Path $work "firefox-profile"
 New-Item -ItemType Directory -Force $ffProfile | Out-Null
@@ -207,6 +260,10 @@ user_pref("browser.startup.homepage_override.mstone", "ignore");
 user_pref("startup.homepage_welcome_url", "");
 user_pref("startup.homepage_welcome_url.additional", "");
 user_pref("browser.aboutwelcome.enabled", false);
+// Skips showing the first-run terms dialog in this throwaway profile (it
+// covers the page and keeps tabs opened from outside in the background). This
+// pref only hides the notification; it does not record any acceptance.
+user_pref("termsofuse.bypassNotification", true);
 user_pref("datareporting.policy.dataSubmissionEnabled", false);
 user_pref("datareporting.healthreport.uploadEnabled", false);
 user_pref("toolkit.telemetry.reportingpolicy.firstRun", false);
@@ -216,6 +273,10 @@ user_pref("browser.warnOnQuit", false);
 user_pref("browser.sessionstore.resume_from_crash", false);
 '@ | Set-Content -Encoding ascii (Join-Path $ffProfile "user.js")
 $ffBase = "-profile $(Quote $ffProfile) -no-remote -wait-for-browser"
+# Remoting stays on for the tab runs, so a second firefox.exe on the same
+# profile hands its URL to the running one (as Melon's second instance does).
+$ffTabFirst = "-profile $(Quote $ffProfile) -wait-for-browser"
+$ffTabOpen = "-profile $(Quote $ffProfile)"
 
 $melonData = Join-Path $work "melon-data"
 $env:MELON_DATA_DIR = $melonData
@@ -225,12 +286,13 @@ Write-Step "Warm-up launches (profile creation, not counted) ..."
 Measure-Launch $Melon (Quote $pages[0]) 500 | Out-Null
 Measure-Launch $Firefox "$ffBase $(Quote $pages[0])" 500 | Out-Null
 
-$melonRuns = @(); $ffRuns = @(); $ffTabs = @()
+$melonRuns = @(); $ffRuns = @(); $melonTabs = @(); $ffTabs = @()
 for ($i = 1; $i -le $Runs; $i++) {
     Write-Step "Run $i of $Runs ..."
     $melonRuns += , (Measure-Launch $Melon (Quote $pages[0]) 3000)
     $ffRuns += , (Measure-Launch $Firefox "$ffBase $(Quote $pages[0])" 3000)
-    $ffTabs += , (Measure-Launch $Firefox "$ffBase $(($pages | ForEach-Object { Quote $_ }) -join ' ')" 6000)
+    $melonTabs += , (Measure-Tabs $Melon "" "" 3000)
+    $ffTabs += , (Measure-Tabs $Firefox $ffTabFirst $ffTabOpen 3000)
 }
 
 Write-Step "Melon detailed benchmark (melon --bench), $DetailRuns run(s) ..."
@@ -257,9 +319,10 @@ $rows = @(
     @("1 tab, private (MB)", (Get-RunMemory $melonRuns "private_mb"), (Get-RunMemory $ffRuns "private_mb")),
     @("1 tab, working set (MB)", (Get-RunMemory $melonRuns "working_set_mb"), (Get-RunMemory $ffRuns "working_set_mb")),
     @("1 tab, processes", (Get-RunMemory $melonRuns "processes"), (Get-RunMemory $ffRuns "processes")),
-    @("8 tabs, private (MB)", (Get-DetailMemory "8 tabs loaded" "private_bytes"), (Get-RunMemory $ffTabs "private_mb")),
-    @("8 tabs, working set (MB)", (Get-DetailMemory "8 tabs loaded" "working_set"), (Get-RunMemory $ffTabs "working_set_mb")),
-    @("8 tabs, processes", (Get-DetailMemory "8 tabs loaded" "processes"), (Get-RunMemory $ffTabs "processes"))
+    @("open tab to page shown (ms)", (Get-Median @($melonTabs | ForEach-Object { $_.open_tab_ms })), (Get-Median @($ffTabs | ForEach-Object { $_.open_tab_ms }))),
+    @("8 tabs, private (MB)", (Get-RunMemory $melonTabs "private_mb"), (Get-RunMemory $ffTabs "private_mb")),
+    @("8 tabs, working set (MB)", (Get-RunMemory $melonTabs "working_set_mb"), (Get-RunMemory $ffTabs "working_set_mb")),
+    @("8 tabs, processes", (Get-RunMemory $melonTabs "processes"), (Get-RunMemory $ffTabs "processes"))
 )
 
 $summary = [ordered]@{
@@ -278,7 +341,12 @@ $summary = [ordered]@{
         shutdown_ms = Get-Median @($details | ForEach-Object { $_.shutdown_ms })
         errors = @($details | ForEach-Object { $_.errors } | Where-Object { $_ })
     }
-    raw = [ordered]@{ melon = $melonRuns; firefox = $ffRuns; firefox_8_tabs = $ffTabs }
+    melon_bench_memory_mb = [ordered]@{
+        startup_1_tab_private = Get-DetailMemory "startup, 1 tab" "private_bytes"
+        tabs_8_loaded_private = Get-DetailMemory "8 tabs loaded" "private_bytes"
+        tabs_8_restored_private = Get-DetailMemory "8 tabs restored, 1 loaded" "private_bytes"
+    }
+    raw = [ordered]@{ melon = $melonRuns; firefox = $ffRuns; melon_8_tabs = $melonTabs; firefox_8_tabs = $ffTabs }
 }
 $summary | ConvertTo-Json -Depth 8 | Set-Content -Encoding utf8 (Join-Path $work "summary.json")
 

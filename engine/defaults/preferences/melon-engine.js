@@ -36,6 +36,20 @@ pref("browser.helperApps.deleteTempFileOnExit", true);
 pref("pdfjs.disabled", false);
 pref("pdfjs.enabledCache.state", true);
 
+// Certificate and network error pages (toolkit's about:neterror/certerror).
+// The page reads these prefs without fallbacks; they are defined in Firefox's
+// front end, which is not loaded, so without them the page script throws and
+// the page shows no text. Values as in Firefox, except:
+// * hideAddException: Melon never offers "Accept the Risk and Continue". A
+//   certificate error cannot be bypassed from the error page (stricter than
+//   Gecko's default; Melon never bypasses TLS verification).
+pref("security.certerror.hideAddException", true);
+pref("security.certerrors.permanentOverride", false);
+pref("security.certerrors.mitm.priming.enabled", true);
+// "Learn more" links on error pages go to Mozilla's support articles, which
+// describe Gecko's error pages.
+pref("app.support.baseURL", "https://support.mozilla.org/1/firefox/%VERSION%/%OS%/%LOCALE%/");
+
 // Front-end features that need Firefox's UI, which is not loaded.
 pref("signon.rememberSignons", false);
 pref("browser.formfill.enable", false);

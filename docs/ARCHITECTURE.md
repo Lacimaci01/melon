@@ -1,8 +1,10 @@
 # Melon: Gecko integration feasibility and architecture
 
-Status: Phase 1 report, written 2026-12-12. Every claim about Gecko below was checked against
-current `mozilla-firefox/firefox` `main` sources (the official Firefox repository). The file
-paths are listed so anyone can re-check them.
+Status: Phase 1 report, written 2026-12-12, and implemented as described. Implementation
+notes are marked "Implemented:". The protocol is specified in [IPC.md](IPC.md). The claims
+about Gecko in sections 1 to 4.3 were checked against current `mozilla-firefox/firefox` `main`
+sources (the official Firefox repository); the file paths are listed so anyone can re-check
+them. Section 4.4 records behaviour observed in the ESR 153 runtime while implementing.
 
 ## 1. Summary
 
@@ -115,8 +117,11 @@ Both run the same engine host code. Only `engine/bootstrap/` differs.
      resizes it with `SWP_ASYNCWINDOWPOS` so a busy engine cannot block the UI thread.
 * **Focus.**
   * Rust forwards `WM_ACTIVATE` to the Gecko window when its frame activates, and when the
-    user clicks into page content (Rust sees this as a `WM_MOUSEACTIVATE` that bubbles up
-    from the child).
+    user clicks into page content.
+  * Implemented: a click into the Gecko child reaches Melon as `WM_PARENTNOTIFY`; Melon
+    checks with `ChildWindowFromPointEx` that the click hit the Gecko window (not one of its
+    own page controls) before activating Gecko. Gecko activates a window it opens; when
+    activation lands on that (now child) window, Melon takes it back with `SetActiveWindow`.
   * When focus moves to Rust controls, Rust forwards `WA_INACTIVE`.
 * **Shortcuts while a page has focus.** The engine declares reserved `<key>` elements, which
   pages cannot override. Each one is forwarded to Rust as a `shortcut` event.
@@ -134,6 +139,9 @@ Both run the same engine host code. Only `engine/bootstrap/` differs.
 
 * TLS validation, certificate error pages, HSTS, mixed-content blocking, Fission site
   isolation and the content sandbox all stay Gecko's, at their defaults. Nothing is bypassed.
+* Certificate errors cannot be overridden: `security.certerror.hideAddException` removes
+  Gecko's "Accept the Risk and Continue" button and `security.certerrors.permanentOverride`
+  is off. This is stricter than Firefox, on purpose.
 * HTTPS-First (`dom.security.https_first`) is enabled. Typed scheme-less domains resolve to
   `https://`. Only loopback and private hosts default to `http://`.
 * The IPC channel accepts exactly one connection. It requires the one-time token and closes
@@ -163,6 +171,38 @@ Both run the same engine host code. Only `engine/bootstrap/` differs.
     telemetry upload, Normandy, Pocket, new-tab feeds, updates.
 * **Rendering.** WebRender and the GPU process stay at Gecko's defaults. The UI repaints
   dirty regions only.
+
+### 4.4 Engine host details found during implementation
+
+Gecko's toolkit pages and services assume parts of Firefox's front end. What the engine host
+supplies, all verified in the running browser:
+
+* **Localization.** In an `-app` application Gecko registers only toolkit's Fluent files, but
+  its network and certificate error pages also list `branding/brand.ftl`; without it they
+  show no text at all. The engine registers `engine/localization/{locale}/` as an extra
+  `L10nFileSource` (as Gecko's language packs do) with `brand.ftl` naming Melon.
+* **Content sandbox.** Content processes load the engine's page actor and its localization.
+  Melon writes `security.sandbox.content.read_path_whitelist` into the engine profile at every
+  start, granting read access to exactly the engine host's directory.
+* **Error page hooks.** "Go Back" on an error page with no previous page imports Firefox's
+  `resource:///modules/HomePage.sys.mjs`; the engine provides one that answers `about:blank`.
+  "View Certificate" calls the chrome window's `switchToTabHavingURI`; the engine opens the
+  certificate viewer in a new Melon tab. Error pages also read a few Firefox prefs
+  (`security.certerrors.mitm.priming.enabled`, `app.support.baseURL`) and fail without them.
+* **Startup crash tracking.** Gecko treats every start as a crash until the application calls
+  `Services.startup.trackStartupCrashEnd()`, and a start after a "crash" discards the startup
+  cache. The engine calls it 30 s after startup and at quit, as Firefox does. Automatic safe
+  mode stays off (`toolkit.startup.max_resumed_crashes` = -1).
+* **Startup cache and updates.** Gecko reuses its compiled copies of the engine modules for as
+  long as `application.ini`'s Version and BuildID are unchanged, even when the files changed.
+  Melon records the engine files (path, size, modification time) in the engine profile and
+  removes `startupCache` when they differ, so an updated engine never runs stale code.
+* **HTTPS-First fallback.** When a new navigation cancels a pending HTTPS-First attempt for an
+  `http://` address, Gecko 153 still starts the `http://` fallback, which replaces the new
+  navigation. The engine remembers which plain-http loads a navigation replaced. A top-level
+  load whose original URL (before redirects) is one of them is that stale fallback, and the
+  engine starts the user's navigation again (at most twice; tested over IPC with fresh
+  profiles: 5 of 5 lost the navigation before, 5 of 5 kept it after).
 
 ## 5. Repository layout
 

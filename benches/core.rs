@@ -133,7 +133,7 @@ fn main() {
 
     // IPC: a typical event frame decoded and parsed, a command encoded.
     let location = frame_bytes(&json!({"t":"location","id":3,"url":"https://www.example.com/a/b?c=d",
-        "back":true,"forward":false,"error":false,"same_document":false}));
+        "back":true,"fwd":false,"error":false,"same_doc":false}));
     r.bench("ipc/decode+parse location", || {
         let mut d = FrameDecoder::default();
         d.push(black_box(&location));

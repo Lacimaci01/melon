@@ -149,12 +149,9 @@ impl App {
                 let Some(wid) = self.win_of_tab(id) else { return };
                 let Some(win) = self.win_mut(wid) else { return };
                 if let Some(tab) = win.tabs.get_mut(id) {
-                    tab.security = match state.as_str() {
-                        "secure" => Security::Secure,
-                        "insecure" => Security::Insecure,
-                        "broken" => Security::Broken,
-                        _ => Security::None,
-                    };
+                    // The engine sends Location before Security, so tab.url
+                    // is the page this state belongs to.
+                    tab.security = Security::from_engine(&state, &tab.url);
                 }
                 self.invalidate_chrome(wid);
             }

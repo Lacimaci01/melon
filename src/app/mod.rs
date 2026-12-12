@@ -182,8 +182,6 @@ pub(crate) struct App {
     pub add_engine_error: String,
     next_private_id: u32,
     pub db_notice: Option<String>,
-    /// Command line from a second instance, handled after WM_COPYDATA returns.
-    pub pending_remote: Option<String>,
     /// Engine window 1's HWND while no normal window is open to hold it.
     pub main_gecko_hwnd: Option<usize>,
 }
@@ -191,6 +189,11 @@ pub(crate) struct App {
 thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
     static FIELD_BRUSH: HBRUSH = unsafe { CreateSolidBrush(color::FIELD) };
+}
+
+thread_local! {
+    /// Command lines from second instances, waiting to be handled.
+    static REMOTE: std::cell::RefCell<std::collections::VecDeque<String>> = const { std::cell::RefCell::new(std::collections::VecDeque::new()) };
 }
 
 /// Runs `f` with the application state, unless it is already borrowed
@@ -313,7 +316,6 @@ pub fn run(opts: Options) -> i32 {
         add_engine_error: String::new(),
         next_private_id: 2,
         db_notice,
-        pending_remote: None,
         main_gecko_hwnd: None,
     };
     APP.with(|cell| *cell.borrow_mut() = Some(app));
@@ -592,9 +594,17 @@ unsafe extern "system" fn msg_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
     // SAFETY: called by the system with valid arguments.
     unsafe {
         let r = match msg {
+            // Posted messages: if they arrive while the state is borrowed
+            // (a handler further up this thread's stack), try again once that
+            // handler has returned. No modal loop runs inside a handler, so
+            // this cannot spin.
             WM_APP_ENGINE => with_app(|app| {
                 app.pump_engine();
                 0
+            })
+            .or_else(|| {
+                PostMessageW(hwnd, WM_APP_ENGINE, 0, 0);
+                Some(0)
             }),
             WM_TIMER => with_app(|app| {
                 app.on_timer(wparam);
@@ -607,18 +617,23 @@ unsafe extern "system" fn msg_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 }
                 let words = std::slice::from_raw_parts(cds.lpData as *const u16, cds.cbData as usize / 2);
                 let text = from_wide(words);
-                // Handle after returning so the sender is not kept waiting.
-                with_app(|app| {
-                    app.pending_remote = Some(text);
-                    PostMessageW(hwnd, WM_APP_DEFER, 0, 0);
-                    1
-                })
+                // A sent message: it can arrive while a handler waits inside
+                // SendMessage (state borrowed), so it is queued outside the
+                // state, and handled after returning so the sender is not
+                // kept waiting.
+                REMOTE.with(|q| q.borrow_mut().push_back(text));
+                PostMessageW(hwnd, WM_APP_DEFER, 0, 0);
+                Some(1)
             }
             WM_APP_DEFER => with_app(|app| {
-                if let Some(text) = app.pending_remote.take() {
+                while let Some(text) = REMOTE.with(|q| q.borrow_mut().pop_front()) {
                     app.open_remote(&text);
                 }
                 0
+            })
+            .or_else(|| {
+                PostMessageW(hwnd, WM_APP_DEFER, 0, 0);
+                Some(0)
             }),
             _ => None,
         };

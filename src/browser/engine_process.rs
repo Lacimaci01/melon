@@ -119,8 +119,10 @@ impl EngineProcess {
     /// messages are waiting; it should wake the UI thread (PostMessage).
     pub fn spawn(cfg: &EngineConfig, notify: Box<dyn Fn() + Send + Sync>) -> Result<Self, SpawnError> {
         std::fs::create_dir_all(&cfg.profile)?;
-        let modules = cfg.application_ini.parent().map(|d| d.join("modules"));
-        write_user_prefs(&cfg.profile, cfg.log, modules.as_deref())?;
+        write_user_prefs(&cfg.profile, cfg.log, cfg.application_ini.parent())?;
+        if let Some(engine_dir) = cfg.application_ini.parent() {
+            refresh_startup_cache(&cfg.profile, engine_dir);
+        }
 
         let listener = TcpListener::bind(("127.0.0.1", 0))?;
         let port = listener.local_addr()?.port();
@@ -205,9 +207,58 @@ impl EngineProcess {
     }
 }
 
+/// Gecko keeps compiled copies of the engine host's modules in the profile's
+/// `startupCache` and reuses them for as long as application.ini's Version
+/// and BuildID stay the same (Gecko compares them with compatibility.ini),
+/// even when the module files changed. So whenever the engine host's files
+/// differ from those recorded at the previous start (path, size, modification
+/// time), the cache is removed: an updated engine host never runs from stale
+/// cached code. Gecko rebuilds the cache during that start. A failed removal
+/// leaves the record unchanged, so the next start tries again.
+fn refresh_startup_cache(profile: &Path, engine_dir: &Path) {
+    let fingerprint = engine_fingerprint(engine_dir);
+    let record = profile.join("melon-engine-files.txt");
+    if std::fs::read_to_string(&record).ok().as_deref() == Some(fingerprint.as_str()) {
+        return;
+    }
+    match std::fs::remove_dir_all(profile.join("startupCache")) {
+        Ok(()) => {}
+        Err(e) if e.kind() == ErrorKind::NotFound => {}
+        Err(_) => return,
+    }
+    let _ = std::fs::write(record, fingerprint);
+}
+
+/// One line per file under `dir`: relative path, size and modification time.
+fn engine_fingerprint(dir: &Path) -> String {
+    fn walk(dir: &Path, base: &Path, depth: u32, out: &mut Vec<String>) {
+        let Ok(entries) = std::fs::read_dir(dir) else { return };
+        for entry in entries.flatten() {
+            let Ok(kind) = entry.file_type() else { continue };
+            let path = entry.path();
+            if kind.is_dir() && depth < 8 {
+                walk(&path, base, depth + 1, out);
+            } else if kind.is_file() {
+                let Ok(meta) = entry.metadata() else { continue };
+                let modified = meta
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map_or(0, |d| d.as_nanos());
+                let rel = path.strip_prefix(base).unwrap_or(&path).to_string_lossy().into_owned();
+                out.push(format!("{rel}|{}|{modified}", meta.len()));
+            }
+        }
+    }
+    let mut lines = Vec::new();
+    walk(dir, dir, 0, &mut lines);
+    lines.sort();
+    lines.join("\n")
+}
+
 /// Melon owns the engine profile; user.js carries the prefs it controls.
-fn write_user_prefs(profile: &Path, log: bool, modules: Option<&Path>) -> std::io::Result<()> {
-    let text = user_prefs_text(log, modules);
+fn write_user_prefs(profile: &Path, log: bool, engine_dir: Option<&Path>) -> std::io::Result<()> {
+    let text = user_prefs_text(log, engine_dir);
     let path = profile.join("user.js");
     if std::fs::read_to_string(&path).ok().as_deref() != Some(text.as_str()) {
         std::fs::write(path, text)?;
@@ -215,16 +266,19 @@ fn write_user_prefs(profile: &Path, log: bool, modules: Option<&Path>) -> std::i
     Ok(())
 }
 
-/// The engine's page actor (favicons, context menus) runs in sandboxed
-/// content processes, which may only read the Gecko directory. Gecko's
+/// Sandboxed content processes may only read the Gecko directory, but they
+/// load two things from the engine host's directory: its page actor
+/// (`modules\actors`: favicons, context menus) and its localization
+/// (`localization\`: brand names for Gecko's error pages). Gecko's
 /// `security.sandbox.content.read_path_whitelist` (read in
 /// GeckoChildProcessHost::PrepareLaunch for content processes) grants read
 /// access to more paths: comma separated, a trailing backslash meaning a
-/// whole directory. It is given exactly the engine's module directory.
-fn user_prefs_text(log: bool, modules: Option<&Path>) -> String {
+/// whole directory. It is given exactly the engine host's directory, which
+/// holds only Melon's own engine files.
+fn user_prefs_text(log: bool, engine_dir: Option<&Path>) -> String {
     let mut text =
         format!("// Written by melon.exe at every engine start. Do not edit.\nuser_pref(\"melon.engine.log\", {log});\n");
-    if let Some(dir) = modules.and_then(Path::to_str).filter(|d| !d.contains(',')) {
+    if let Some(dir) = engine_dir.and_then(Path::to_str).filter(|d| !d.contains(',')) {
         let dir = format!("{}\\", dir.trim_end_matches('\\'));
         let literal = serde_json::to_string(&dir).unwrap_or_default();
         text.push_str(&format!("user_pref(\"security.sandbox.content.read_path_whitelist\", {literal});\n"));
@@ -505,11 +559,40 @@ mod tests {
     }
 
     #[test]
+    fn startup_cache_cleared_only_when_engine_files_change() {
+        let base = std::env::temp_dir().join(format!("melon-cache-test-{}", crate::storage::now_ms()));
+        let engine = base.join("engine");
+        let profile = base.join("profile");
+        let cache = profile.join("startupCache");
+        std::fs::create_dir_all(engine.join("modules")).unwrap();
+        std::fs::write(engine.join("modules").join("Engine.sys.mjs"), "one").unwrap();
+        std::fs::create_dir_all(&cache).unwrap();
+
+        // First start: no record yet, so the cache goes.
+        refresh_startup_cache(&profile, &engine);
+        assert!(!cache.exists());
+        // Unchanged files: the cache Gecko rebuilt is kept.
+        std::fs::create_dir_all(&cache).unwrap();
+        refresh_startup_cache(&profile, &engine);
+        assert!(cache.exists());
+        // A changed module (different size): cleared again.
+        std::fs::write(engine.join("modules").join("Engine.sys.mjs"), "changed").unwrap();
+        refresh_startup_cache(&profile, &engine);
+        assert!(!cache.exists());
+        // A new file: cleared again.
+        std::fs::create_dir_all(&cache).unwrap();
+        std::fs::write(engine.join("chrome.manifest"), "x").unwrap();
+        refresh_startup_cache(&profile, &engine);
+        assert!(!cache.exists());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
     fn user_prefs() {
-        let t = user_prefs_text(true, Some(Path::new(r"C:\Program Files\Melon\engine\modules")));
+        let t = user_prefs_text(true, Some(Path::new(r"C:\Program Files\Melon\engine")));
         assert!(t.contains("user_pref(\"melon.engine.log\", true);"));
         assert!(t.contains(
-            r#"user_pref("security.sandbox.content.read_path_whitelist", "C:\\Program Files\\Melon\\engine\\modules\\");"#
+            r#"user_pref("security.sandbox.content.read_path_whitelist", "C:\\Program Files\\Melon\\engine\\");"#
         ));
         // A comma would split the list into other paths: no grant at all.
         let t = user_prefs_text(false, Some(Path::new(r"C:\a,C:\Users")));

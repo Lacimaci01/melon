@@ -28,6 +28,24 @@ pub enum Security {
     Broken,
 }
 
+impl Security {
+    /// Maps the engine's security state for the page at `url`. Gecko reports
+    /// "insecure" for every page not loaded over TLS, local files and about:
+    /// pages included; only a web page fetched without TLS (or an https page
+    /// that failed) warrants the warning.
+    pub fn from_engine(state: &str, url: &str) -> Security {
+        let web = url
+            .split_once(':')
+            .is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"));
+        match state {
+            "secure" => Security::Secure,
+            "broken" => Security::Broken,
+            "insecure" if web => Security::Insecure,
+            _ => Security::None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Focus {
     #[default]
@@ -343,6 +361,22 @@ impl TabList {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn security_warning_only_for_web_pages() {
+        use super::Security;
+        assert_eq!(Security::from_engine("insecure", "http://example.org/"), Security::Insecure);
+        assert_eq!(Security::from_engine("insecure", "https://expired.badssl.com/"), Security::Insecure);
+        assert_eq!(Security::from_engine("insecure", "HTTP://EXAMPLE.ORG/"), Security::Insecure);
+        assert_eq!(Security::from_engine("insecure", "file:///C:/page.html"), Security::None);
+        assert_eq!(Security::from_engine("insecure", "about:blank"), Security::None);
+        assert_eq!(Security::from_engine("insecure", "about:certificate?cert=x"), Security::None);
+        assert_eq!(Security::from_engine("insecure", "view-source:http://example.org/"), Security::None);
+        assert_eq!(Security::from_engine("insecure", ""), Security::None);
+        assert_eq!(Security::from_engine("secure", "https://example.org/"), Security::Secure);
+        assert_eq!(Security::from_engine("broken", "https://example.org/"), Security::Broken);
+        assert_eq!(Security::from_engine("unknown", "https://example.org/"), Security::None);
+    }
+
     use super::*;
 
     fn list_with(n: usize) -> (TabList, Vec<TabId>) {

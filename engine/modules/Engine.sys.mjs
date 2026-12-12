@@ -38,8 +38,25 @@ class EngineTab {
     this.loading = false;
     this.lastIconUrl = null;
     this.zoom = 1;
+    // Original URL of the top-level load in progress (see TabProgressListener).
+    this.loadingOrig = null;
+    // The last navigation Melon asked for, until it commits (see navigate).
+    this.typedNav = null;
   }
 }
+
+/** A request's URL before redirects and HTTPS-First upgrades, or null. */
+function originalSpec(request) {
+  try {
+    return request?.QueryInterface(Ci.nsIChannel).originalURI?.spec ?? null;
+  } catch (e) {
+    return null;
+  }
+}
+
+// How long a navigation Melon asked for is protected from a stale
+// HTTPS-First fallback (see TabProgressListener.guardTypedNav).
+const TYPED_NAV_GUARD_MS = 30000;
 
 class TabProgressListener {
   constructor(engine, tab) {
@@ -52,6 +69,9 @@ class TabProgressListener {
       return;
     }
     if (flags & WPL.STATE_START) {
+      const orig = originalSpec(request);
+      this.tab.loadingOrig = orig;
+      this.guardTypedNav(orig);
       this.tab.loading = true;
       this.engine.send({ t: "state", id: this.tab.id, loading: true });
     } else if (flags & WPL.STATE_STOP) {
@@ -70,6 +90,34 @@ class TabProgressListener {
     }
   }
 
+  /**
+   * HTTPS-First tries an http:// address over https first. When Melon starts
+   * another navigation while that attempt is still pending, Gecko cancels the
+   * attempt and then starts its http:// fallback anyway, replacing the newer
+   * navigation (seen with Gecko 153: the fallback's load starts right after
+   * the new one). A top-level load whose original URL is a plain-http load
+   * that the navigation replaced is that stale fallback: the navigation is
+   * started again (at most twice). Redirects keep the original URL of the
+   * navigation they belong to, so they are never mistaken for it.
+   */
+  guardTypedNav(orig) {
+    const nav = this.tab.typedNav;
+    if (
+      !nav ||
+      !orig ||
+      orig === nav.spec ||
+      !nav.superseded.includes(orig) ||
+      nav.retries >= 2 ||
+      Date.now() - nav.at > TYPED_NAV_GUARD_MS
+    ) {
+      return false;
+    }
+    nav.retries++;
+    this.engine.log(`tab ${this.tab.id}: stale HTTPS-First fallback replaced a newer navigation; starting it again`);
+    Services.tm.dispatchToMainThread(() => this.engine.restartNavigation(this.tab, nav));
+    return true;
+  }
+
   onLocationChange(webProgress, request, location, flags) {
     if (!webProgress?.isTopLevel || !location) {
       return;
@@ -78,6 +126,12 @@ class TabProgressListener {
     // A new top-level document clears the previous page's icon.
     if (!(flags & Ci.nsIWebProgressListener.LOCATION_CHANGE_SAME_DOCUMENT)) {
       this.tab.lastIconUrl = null;
+      // The navigation Melon asked for (or whatever replaced it) committed.
+      // A stale fallback that committed before it could be stopped is
+      // replaced here instead.
+      if (!this.guardTypedNav(originalSpec(request))) {
+        this.tab.typedNav = null;
+      }
     }
     this.engine.send({
       t: "location",
@@ -241,6 +295,31 @@ export const MelonEngine = {
 
   /* ---------- startup ---------- */
 
+  /**
+   * Gecko registers only its toolkit localization in an -app application, so
+   * Gecko's own pages that list branding/brand.ftl (network and certificate
+   * error pages) would get no text. Registers the engine host's localization
+   * folder (engine/localization/<locale>/) as an extra source, the way
+   * Gecko's language packs do (Extension.sys.mjs).
+   */
+  registerLocalization(win) {
+    try {
+      const reg = win.L10nRegistry.getInstance();
+      if (!reg.getSourceNames().includes("melon-engine")) {
+        reg.registerSources([
+          new win.L10nFileSource(
+            "melon-engine",
+            "app",
+            ["en-US"],
+            "resource://app/localization/{locale}/"
+          ),
+        ]);
+      }
+    } catch (e) {
+      this.log(`localization source not registered: ${e}`);
+    }
+  },
+
   attachWindow(win) {
     if (!this.started) {
       this.start(win);
@@ -264,6 +343,7 @@ export const MelonEngine = {
     this.started = true;
     this.logEnabled = Services.prefs.getBoolPref("melon.engine.log", false);
     this.logPath = PathUtils.join(PathUtils.profileDir, "melon-engine.log");
+    this.registerLocalization(win);
 
     const port = parseInt(Services.env.get("MELON_IPC_PORT"), 10);
     const token = Services.env.get("MELON_IPC_TOKEN");
@@ -277,6 +357,7 @@ export const MelonEngine = {
     ChromeUtils.importESModule("resource://gre/modules/ActorManagerParent.sys.mjs");
     this.registerActors();
     this.observeTopics();
+    this.trackStartupCompletion();
 
     const ew = new EngineWindow(1, win, false);
     this.initWindow(ew);
@@ -321,6 +402,15 @@ export const MelonEngine = {
     this.windows.set(ew.id, ew);
     const { win } = ew;
     win.browserDOMWindow = new MelonBrowserDOMWindow(this, ew);
+    // Gecko's certificate error page ("View Certificate", NetErrorParent)
+    // calls this Firefox front-end function on the chrome window of a
+    // "browser" build; the engine host opens the URL in a new Melon tab.
+    win.switchToTabHavingURI = url => {
+      const spec = String(url);
+      const tab = this.createEngineTab(ew, { url: spec, opener: null, background: false });
+      this.navigate(tab, spec, false);
+      return true;
+    };
 
     for (const key of win.document.querySelectorAll("key[melon-shortcut]")) {
       key.addEventListener("command", () => {
@@ -373,6 +463,26 @@ export const MelonEngine = {
       allFrames: true,
       messageManagerGroups: ["browsers"],
     });
+  },
+
+  /**
+   * Gecko marks each start as incomplete (.startup-incomplete in the profile)
+   * until the application reports that it started successfully. A start that
+   * follows an incomplete one counts as a startup crash: Gecko then discards
+   * its startup cache (compiled modules) and counts the crash. Firefox's
+   * front end reports success 30 s after startup, when idle, and again at
+   * quit (BrowserGlue.sys.mjs); the engine host does the same.
+   */
+  trackStartupCompletion() {
+    const end = () => {
+      try {
+        Services.startup.trackStartupCrashEnd();
+      } catch (e) {
+        this.log(`trackStartupCrashEnd failed: ${e}`);
+      }
+    };
+    setTimeout(() => Services.tm.idleDispatchToMainThread(end), 30000);
+    Services.obs.addObserver(end, "quit-application");
   },
 
   observeTopics() {
@@ -435,18 +545,28 @@ export const MelonEngine = {
         }
         return;
       case "back":
-        tab?.browser?.goBack();
+        if (tab) {
+          tab.typedNav = null;
+          tab.browser?.goBack();
+        }
         return;
       case "forward":
-        tab?.browser?.goForward();
+        if (tab) {
+          tab.typedNav = null;
+          tab.browser?.goForward();
+        }
         return;
       case "reload":
         if (tab) {
+          tab.typedNav = null;
           this.reload(tab, !!msg.bypass_cache);
         }
         return;
       case "stop":
-        tab?.browser?.stop();
+        if (tab) {
+          tab.typedNav = null;
+          tab.browser?.stop();
+        }
         return;
       case "focus":
         tab?.browser?.focus();
@@ -721,10 +841,29 @@ export const MelonEngine = {
     if (schemeless) {
       params.schemelessInput = Ci.nsILoadInfo.SchemelessInputTypeSchemeless;
     }
+    // Plain-http loads this navigation replaces before they committed: the
+    // one in progress, and those the previous navigation had replaced.
+    const prev = tab.typedNav;
+    const superseded = prev && Date.now() - prev.at <= TYPED_NAV_GUARD_MS ? prev.superseded.slice(-3) : [];
+    if (tab.loading && tab.loadingOrig?.startsWith("http:") && tab.loadingOrig !== uri.spec) {
+      superseded.push(tab.loadingOrig);
+    }
+    tab.typedNav = { spec: uri.spec, params, at: Date.now(), superseded, retries: 0 };
     try {
       tab.browser.loadURI(uri, params);
     } catch (e) {
       this.send({ t: "nav_error", id: tab.id, url, reason: "load-failed" });
+    }
+  },
+
+  restartNavigation(tab, nav) {
+    if (tab.typedNav !== nav || !tab.browser || !this.tabs.has(tab.id)) {
+      return;
+    }
+    try {
+      tab.browser.loadURI(Services.io.newURI(nav.spec), nav.params);
+    } catch (e) {
+      this.log(`restarting a navigation failed: ${e}`);
     }
   },
 
