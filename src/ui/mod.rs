@@ -39,6 +39,8 @@ pub enum Action {
     ToggleBookmark,
     ShowDownloads,
     FocusAddress,
+    /// Focus the search field on the new tab page.
+    FocusStartSearch,
     OpenPage(InternalPage),
     NewPrivateWindow,
     ZoomIn,

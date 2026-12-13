@@ -1,5 +1,6 @@
 //! The toolbar: back, forward, reload/stop, the search engine selector joined
-//! to the address field, and the new tab, downloads and menu buttons.
+//! to the address field, and the downloads and menu buttons. (The new tab
+//! button is in the tab strip, after the tabs.)
 
 use windows_sys::Win32::Graphics::Gdi::HDC;
 
@@ -39,7 +40,6 @@ pub struct ToolbarLayout {
     pub zoom: Rect,
     pub star: Rect,
     pub downloads: Rect,
-    pub new_tab: Rect,
     pub menu: Rect,
 }
 
@@ -54,9 +54,8 @@ pub fn layout(m: &Metrics, width: i32, edit_h: i32, show_downloads: bool, zoomed
     let reload = Rect::xywh(forward.r + m.scale(2), y, b, b);
 
     let menu = Rect::xywh(width - m.scale(6) - b, y, b, b);
-    let new_tab = Rect::xywh(menu.l - m.scale(2) - b, y, b, b);
-    let downloads = if show_downloads { Rect::xywh(new_tab.l - m.scale(2) - b, y, b, b) } else { Rect::default() };
-    let right_edge = if show_downloads { downloads.l } else { new_tab.l };
+    let downloads = if show_downloads { Rect::xywh(menu.l - m.scale(2) - b, y, b, b) } else { Rect::default() };
+    let right_edge = if show_downloads { downloads.l } else { menu.l };
 
     let fy = top + (m.toolbar_h - m.field_h) / 2;
     let field = Rect::new(reload.r + m.scale(8), fy, (right_edge - m.scale(8)).max(reload.r + m.scale(120)), fy + m.field_h);
@@ -69,7 +68,7 @@ pub fn layout(m: &Metrics, width: i32, edit_h: i32, show_downloads: bool, zoomed
     let edit_r = (zoom.l - m.scale(4)).max(edit_l + m.scale(40));
     let edit_t = field.t + (m.field_h - edit_h) / 2;
     let edit = Rect::new(edit_l, edit_t, edit_r, edit_t + edit_h);
-    ToolbarLayout { bar, back, forward, reload, field, engine, security, edit, zoom, star, downloads, new_tab, menu }
+    ToolbarLayout { bar, back, forward, reload, field, engine, security, edit, zoom, star, downloads, menu }
 }
 
 fn button(dc: HDC, fonts: &Fonts, r: Rect, g: char, action: Action, enabled: bool, ptr: &Pointer, hits: &mut Hits) {
@@ -152,7 +151,6 @@ pub fn paint(dc: HDC, m: &Metrics, fonts: &Fonts, lay: &ToolbarLayout, view: &To
             gdi::fill(dc, Rect::xywh(d.l + (d.w() - w) / 2, d.b - m.scale(5), w, m.scale(2).max(1)), color::PROGRESS);
         }
     }
-    button(dc, fonts, lay.new_tab, glyph::ADD, Action::NewTab, true, ptr, hits);
     button(dc, fonts, lay.menu, glyph::MENU, Action::AppMenu, true, ptr, hits);
 
     if view.loading && !view.native {
@@ -178,10 +176,10 @@ mod tests {
         assert_eq!(l.engine.l, l.field.l + 1);
         assert!(l.engine.r < l.security.l && l.security.r < l.edit.l);
         assert!(l.edit.r <= l.star.l);
-        assert!(l.field.r < l.new_tab.l && l.new_tab.r < l.menu.l);
+        assert!(l.field.r < l.menu.l);
         assert!(l.reload.r < l.field.l);
         let with_dl = layout(&m, 1280, 20, true, true);
-        assert!(with_dl.downloads.r <= with_dl.new_tab.l);
+        assert!(with_dl.downloads.r <= with_dl.menu.l);
         assert!(with_dl.field.r < with_dl.downloads.l);
         assert!(with_dl.zoom.w() > 0 && with_dl.edit.r <= with_dl.zoom.l);
     }

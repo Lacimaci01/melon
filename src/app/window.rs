@@ -43,6 +43,7 @@ pub(crate) const ID_FIND: usize = 101;
 pub(crate) const ID_HISTORY_SEARCH: usize = 102;
 pub(crate) const ID_ENGINE_NAME: usize = 103;
 pub(crate) const ID_ENGINE_URL: usize = 104;
+pub(crate) const ID_START_SEARCH: usize = 105;
 
 pub(crate) struct Notice {
     pub text: String,
@@ -92,6 +93,10 @@ pub(crate) struct Win {
     pub history_edit: HWND,
     pub engine_name_edit: HWND,
     pub engine_url_edit: HWND,
+    /// The search field on the new tab page.
+    pub start_edit: HWND,
+    /// Its placeholder text, which names the default search engine.
+    pub start_cue: String,
     pub address_focused: bool,
     pub icons: HashMap<TabId, Image>,
     pub scroll: i32,
@@ -274,6 +279,7 @@ impl App {
         let engine_name_edit = address_bar::create(page, ID_ENGINE_NAME, res.fonts.ui, "My search", notify);
         let engine_url_edit =
             address_bar::create(page, ID_ENGINE_URL, res.fonts.ui, "https://example.com/search?q={searchTerms}", notify);
+        let start_edit = address_bar::create(page, ID_START_SEARCH, res.fonts.ui, "", notify);
 
         let mut tabs = TabList::new();
         let mut first = None;
@@ -293,7 +299,12 @@ impl App {
             first.get_or_insert(id);
         }
         if tabs.is_empty() {
-            first = Some(tabs.add("", Placement::End, true));
+            let id = tabs.add("", Placement::End, true);
+            // The new tab page's search field takes the focus.
+            if let Some(t) = tabs.get_mut(id) {
+                t.focus = Focus::Content;
+            }
+            first = Some(id);
         }
         if let Some(f) = first {
             tabs.select(f);
@@ -325,6 +336,8 @@ impl App {
             history_edit,
             engine_name_edit,
             engine_url_edit,
+            start_edit,
+            start_cue: String::new(),
             address_focused: false,
             icons: HashMap::new(),
             scroll: 0,
@@ -445,15 +458,23 @@ impl App {
 
     /// Positions the EDIT controls that belong to the active built-in page.
     pub(crate) fn layout_page(&mut self, wid: u32) {
-        let Some(win) = self.win(wid) else { return };
+        let cue = format!("Search with {} or enter address", self.engines.default_engine().name);
+        let engine_count = self.engines.all().len();
+        let Some(win) = self.win_mut(wid) else { return };
+        if win.start_cue != cue {
+            address_bar::set_cue(win.start_edit, &cue);
+            win.start_cue = cue;
+        }
         let page = win.active_tab().filter(|t| t.is_native()).and_then(|t| t.internal_page());
         let rc = client_rect(win.page);
         let m = &win.res.m;
         let edit_h = win.res.edit_h;
+        let start = page == Some(InternalPage::NewTab);
         let history = page == Some(InternalPage::History);
         let settings = page == Some(InternalPage::Settings);
+        set_pos(win.start_edit, pages::start_layout(m, rc.w(), rc.h(), win.scroll, edit_h).edit, start, 0);
         set_pos(win.history_edit, pages::history_search_rect(m, rc.w(), win.scroll, edit_h), history, 0);
-        let (a, b) = settings::edit_rects(m, rc.w(), win.scroll, edit_h, self.engines.all().len());
+        let (a, b) = settings::edit_rects(m, rc.w(), win.scroll, edit_h, engine_count);
         set_pos(win.engine_name_edit, a, settings, 0);
         set_pos(win.engine_url_edit, b, settings, 0);
     }
@@ -618,7 +639,6 @@ impl App {
 
     pub(crate) fn paint_page(&mut self, wid: u32) {
         let about = self.about_lines();
-        let engine_name = self.engines.default_engine().name.clone();
         let Some(i) = self.win_index(wid) else { return };
         let restore = if self.settings.offer_restore && !self.windows[i].private {
             self.previous_session.as_ref().map(|s| s.tabs.len())
@@ -651,11 +671,20 @@ impl App {
                     pages::paint_crashed(&mut ctx, &url)
                 }
                 Some(t) => match t.internal_page() {
-                    Some(InternalPage::NewTab) | None => {
+                    page @ (Some(InternalPage::NewTab) | None) => {
                         let n = win.bookmarks.len().min(8);
+                        // The search field exists only on the real new tab page.
+                        let search = (page.is_some() && t.is_native()).then(|| GetFocus() == win.start_edit);
                         pages::paint_new_tab(
                             &mut ctx,
-                            &NewTabView { restore, bookmarks: &win.bookmarks[..n], engine_name: &engine_name, private: win.private },
+                            &NewTabView {
+                                restore,
+                                bookmarks: &win.bookmarks[..n],
+                                private: win.private,
+                                logo: res.logo.as_ref(),
+                                search,
+                                edit_h: res.edit_h,
+                            },
                         )
                     }
                     Some(InternalPage::History) => {
@@ -836,6 +865,8 @@ impl App {
         let id = tab.id;
         let page = shows_page(tab);
         let live = tab.engine == EngineState::Live;
+        // On the new tab page, content focus means its search field.
+        let start = tab.is_native() && tab.internal_page() == Some(InternalPage::NewTab);
         if !foreground {
             if page {
                 self.deactivate_gecko(wid);
@@ -843,7 +874,7 @@ impl App {
             return;
         }
         if page {
-            let p = win.page;
+            let p = if start { win.start_edit } else { win.page };
             self.deactivate_gecko(wid);
             // SAFETY: valid window.
             unsafe { SetFocus(p) };
@@ -857,14 +888,30 @@ impl App {
         }
     }
 
-    /// Gives focus back to where the active tab had it.
+    /// Gives focus back to where the active tab had it (on the new tab page,
+    /// Content means its search field).
     pub(crate) fn restore_focus(&mut self, wid: u32) {
         let Some(tab) = self.win(wid).and_then(|w| w.active_tab()) else { return };
-        let blank = tab.is_native() && tab.internal_page() == Some(InternalPage::NewTab);
-        if tab.focus == Focus::Address || blank {
+        if tab.focus == Focus::Address {
             self.focus_address(wid, false);
         } else {
             self.focus_content(wid);
+        }
+    }
+
+    pub(crate) fn focus_start_search(&mut self, wid: u32) {
+        let foreground = self.is_foreground(wid);
+        let Some(win) = self.win_mut(wid) else { return };
+        let Some(tab) = win.tabs.active_mut() else { return };
+        if !(tab.is_native() && tab.internal_page() == Some(InternalPage::NewTab)) {
+            return;
+        }
+        tab.focus = Focus::Content;
+        let edit = win.start_edit;
+        self.deactivate_gecko(wid);
+        if foreground {
+            // SAFETY: our own edit control.
+            unsafe { SetFocus(edit) };
         }
     }
 
@@ -979,7 +1026,7 @@ impl App {
         let ids: Vec<TabId> = match self.win_mut(wid) {
             Some(win) => {
                 win.res = res.clone();
-                for e in [win.address, win.find_edit, win.history_edit, win.engine_name_edit, win.engine_url_edit] {
+                for e in [win.address, win.find_edit, win.history_edit, win.engine_name_edit, win.engine_url_edit, win.start_edit] {
                     address_bar::set_font(e, res.fonts.ui);
                 }
                 win.back.release();

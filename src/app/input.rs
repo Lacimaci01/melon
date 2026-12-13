@@ -8,7 +8,7 @@ use windows_sys::Win32::Graphics::Gdi::{InvalidateRect, ScreenToClient};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
-use super::window::{ID_ADDRESS, ID_ENGINE_NAME, ID_ENGINE_URL, ID_FIND, ID_HISTORY_SEARCH};
+use super::window::{ID_ADDRESS, ID_ENGINE_NAME, ID_ENGINE_URL, ID_FIND, ID_HISTORY_SEARCH, ID_START_SEARCH};
 use super::{App, DEFER_FOCUS, DEFER_LAYOUT, DEFER_PAINT, WM_APP_DEFER, WM_APP_EDIT, client_rect, frame_thickness};
 use crate::browser::engine::FindAction;
 use crate::browser::tabs::Focus;
@@ -136,7 +136,7 @@ impl App {
         let root = unsafe { GetAncestor(msg.hwnd, GA_ROOT) };
         let Some(win) = self.windows.iter().find(|w| w.hwnd == root) else { return false };
         let wid = win.id;
-        let edits = [win.address, win.find_edit, win.history_edit, win.engine_name_edit, win.engine_url_edit];
+        let edits = [win.address, win.find_edit, win.history_edit, win.engine_name_edit, win.engine_url_edit, win.start_edit];
         let in_edit = edits.contains(&msg.hwnd);
         let vk = msg.wParam as u16;
         let Some(name) = shortcut_for(vk, key_down(VK_CONTROL), key_down(VK_SHIFT), key_down(VK_MENU), in_edit) else {
@@ -549,6 +549,12 @@ impl App {
                 Some(0)
             }
             WM_SETCURSOR => {
+                if self.win(wid)?.page_ptr.hover == Some(Action::FocusStartSearch) && (lparam & 0xffff) as u32 == HTCLIENT {
+                    // The search field's frame around its EDIT control.
+                    // SAFETY: system cursor.
+                    unsafe { SetCursor(LoadCursorW(null_mut(), IDC_IBEAM)) };
+                    return Some(1);
+                }
                 let link = matches!(
                     self.win(wid)?.page_ptr.hover,
                     Some(Action::Go(_) | Action::RestoreSession | Action::SetSearchEngine(_))
@@ -732,6 +738,12 @@ impl App {
                 self.update_suggestions(wid);
             }
             ID_FIND => self.find_step(wid, FindAction::Find),
+            ID_START_SEARCH => {
+                // SAFETY: plain focus query; only user edits count.
+                if unsafe { GetFocus() } == win.start_edit {
+                    self.update_start_suggestions(wid);
+                }
+            }
             ID_HISTORY_SEARCH => {
                 win.scroll = 0;
                 self.load_page_data(wid);
@@ -824,6 +836,58 @@ impl App {
                 self.sync_address_focus(wid);
             }
             (ID_ADDRESS, CODE_TAB) => self.focus_content(wid),
+            (ID_START_SEARCH, CODE_ENTER) => {
+                let selected = self
+                    .popup
+                    .as_ref()
+                    .filter(|p| p.window == wid && p.kind == PopupKind::Suggestions)
+                    .and_then(|p| p.selected.and_then(|i| p.action_at(i)));
+                let Some(edit) = self.win(wid).map(|w| w.start_edit) else { return };
+                let text = address_bar::text(edit);
+                self.close_popup();
+                address_bar::set_text(edit, "");
+                if let Some(a) = selected {
+                    return self.perform(wid, a);
+                }
+                let text = if mods & MOD_CTRL != 0 && mods & MOD_ALT == 0 {
+                    super::actions::complete_dot_com(&text).unwrap_or(text)
+                } else {
+                    text
+                };
+                if mods & MOD_ALT != 0 {
+                    self.open_url_in_new_tab(wid, &text, true);
+                } else {
+                    self.navigate_input(wid, &text);
+                }
+            }
+            (ID_START_SEARCH, CODE_ESCAPE) => {
+                if self.popup_is(wid, PopupKind::Suggestions) {
+                    return self.close_popup();
+                }
+                if let Some(w) = self.win(wid) {
+                    address_bar::set_text(w.start_edit, "");
+                }
+            }
+            (ID_START_SEARCH, CODE_UP | CODE_DOWN) => {
+                if self.popup_is(wid, PopupKind::Suggestions) {
+                    self.popup_move(if code == CODE_UP { -1 } else { 1 });
+                } else if code == CODE_DOWN {
+                    self.update_start_suggestions(wid);
+                }
+            }
+            (ID_START_SEARCH, CODE_FOCUS) => {
+                self.deactivate_gecko(wid);
+                if let Some(t) = self.win_mut(wid).and_then(|w| w.tabs.active_mut()) {
+                    t.focus = Focus::Content;
+                }
+                self.invalidate_page(wid);
+            }
+            (ID_START_SEARCH, CODE_BLUR) => {
+                if self.popup_is(wid, PopupKind::Suggestions) {
+                    self.close_popup();
+                }
+                self.invalidate_page(wid);
+            }
             (ID_FIND, CODE_ENTER) => {
                 self.find_step(wid, if mods & MOD_SHIFT != 0 { FindAction::Prev } else { FindAction::Next })
             }

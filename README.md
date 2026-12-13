@@ -31,7 +31,11 @@ runtime; distributing Melon needs an unbranded Gecko build (see [Building](docs/
 ## Features
 
 * **Toolbar**: back, forward, reload/stop, address bar, search engine selector next to it,
-  bookmark star, new tab, menu.
+  bookmark star, menu. The new tab button (**+**) sits in the tab strip, right after the last
+  tab.
+* **Start page**: every new tab shows the Melon logo and a search field in the middle of the
+  page. The cursor starts there: type a search (with the selected engine) or an address, with
+  the same suggestions as the address bar. Ctrl+L still goes to the address bar.
 * **Search engines**: Google, Bing, DuckDuckGo, Brave, Ecosia, Startpage, plus custom engines
   (`{searchTerms}` URL template). The choice persists. Type `? query` to force a search.
 * **Address bar**: URL vs. search detection with the full IANA TLD list, IDN, Windows paths
@@ -108,7 +112,7 @@ src/        Rust: app (window, input, events), browser (tabs, history, session, 
             search, storage (SQLite), ui (GDI drawing, pages), platform (Win32)
 engine/     the Gecko engine host: application.ini, chrome, modules, default preferences
 benches/    microbenchmarks (core.rs) and local test pages for scripts/bench.ps1
-scripts/    setup-runtime.ps1, bench.ps1, package.ps1, gen_tlds.py
+scripts/    setup-runtime.ps1, bench.ps1, package.ps1, gen_tlds.py, make_icon.py
 docs/       documentation
-res/        application manifest
+res/        application manifest, logo.png (the logo) and melon.ico (made from it)
 ```

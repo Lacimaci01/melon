@@ -1,4 +1,5 @@
-//! The tab strip in the title bar area, with the caption buttons.
+//! The tab strip in the title bar area: the tabs, the new tab button right
+//! after them, and the caption buttons.
 
 use std::collections::HashMap;
 
@@ -21,6 +22,11 @@ pub struct StripView<'a> {
 /// Geometry of the strip for a client width.
 pub struct StripLayout {
     pub tabs: Vec<Rect>,
+    /// Tabs are clipped at this x (they scroll when they overflow).
+    pub tabs_r: i32,
+    /// Directly after the last tab, or at the end of the tab area when the
+    /// tabs fill it.
+    pub new_tab: Rect,
     pub caption: [Rect; 3],
     pub private_label: Rect,
 }
@@ -34,9 +40,12 @@ pub fn layout(m: &Metrics, width: i32, count: usize, active: usize, private: boo
     let private_label = Rect::new(min.l - label_w - m.pad, 0, min.l - m.pad, m.strip_h);
     let top = if maximized { m.scale(4) } else { m.scale(7) };
     let left = m.pad;
-    // Keep a strip of empty caption to grab the window by.
+    // Keep a strip of empty caption to grab the window by, and room for the
+    // new tab button after the tabs.
     let right = (private_label.l - m.scale(48)).max(left);
-    let area = right - left;
+    let plus = m.scale(28);
+    let gap = m.scale(4);
+    let area = (right - left - plus - gap).max(0);
     let mut rects = Vec::with_capacity(count);
     if count > 0 && area > 0 {
         let n = count as i32;
@@ -53,7 +62,10 @@ pub fn layout(m: &Metrics, width: i32, count: usize, active: usize, private: boo
             rects.push(Rect::new(l, top, l + w, m.strip_h));
         }
     }
-    StripLayout { tabs: rects, caption: [min, max, close], private_label }
+    let tabs_r = left + area;
+    let after = rects.last().map_or(left, |r| r.r.min(tabs_r));
+    let new_tab = Rect::xywh(after + gap, top + (m.strip_h - top - plus) / 2, plus, plus);
+    StripLayout { tabs: rects, tabs_r, new_tab, caption: [min, max, close], private_label }
 }
 
 fn page_glyph(tab: &Tab) -> Option<char> {
@@ -76,7 +88,7 @@ pub fn paint(dc: HDC, m: &Metrics, fonts: &Fonts, width: i32, view: &StripView, 
     let tabs = view.tabs.tabs();
     let active = view.tabs.active_index();
     let lay = layout(m, width, tabs.len(), active, view.private, view.maximized);
-    let clip_r = lay.private_label.l - m.scale(48);
+    let clip_r = lay.tabs_r;
     let text_color = if view.active_window { color::TEXT } else { color::TEXT_DIM };
 
     for (i, (tab, r)) in tabs.iter().zip(&lay.tabs).enumerate() {
@@ -151,8 +163,14 @@ pub fn paint(dc: HDC, m: &Metrics, fonts: &Fonts, width: i32, view: &StripView, 
         gdi::text(dc, lay.private_label, "Private", fonts.small, color::TEXT_DIM, Align::Right);
     }
 
-    let [min, max, close] = lay.caption;
     let glyph_color = if view.active_window { color::TEXT } else { color::TEXT_FAINT };
+    if let Some(bg) = ptr.button_bg(&Action::NewTab) {
+        gdi::fill(dc, lay.new_tab, bg);
+    }
+    gdi::glyph(dc, lay.new_tab, glyph::ADD, fonts.icon_small, glyph_color);
+    hits.add(lay.new_tab, Action::NewTab);
+
+    let [min, max, close] = lay.caption;
     for (r, action, g) in [
         (min, Action::Minimize, glyph::MINIMIZE),
         (max, Action::Maximize, if view.maximized { glyph::RESTORE } else { glyph::MAXIMIZE }),
@@ -195,6 +213,27 @@ mod tests {
         assert!(last.r <= many.private_label.l);
         assert!(last.l >= m.pad);
         assert_eq!(many.caption[2].r, 1200);
+    }
+
+    #[test]
+    fn new_tab_button_follows_the_last_tab() {
+        let m = Metrics::new(96);
+        // Few tabs: right after the last one, inside the strip.
+        let few = layout(&m, 1200, 2, 0, false, false);
+        let last = few.tabs[1];
+        assert!(few.new_tab.l > last.r && few.new_tab.l - last.r <= m.scale(8));
+        assert!(few.new_tab.t >= last.t && few.new_tab.b <= m.strip_h);
+        // No tabs: at the start of the strip.
+        let none = layout(&m, 1200, 0, 0, false, false);
+        assert!(none.new_tab.l >= m.pad && none.new_tab.l <= m.pad + m.scale(8));
+        // Overflowing tabs: pinned at the end of the tab area, left of the
+        // empty caption strip and the caption buttons.
+        let many = layout(&m, 1200, 40, 5, false, false);
+        assert!(many.new_tab.l >= many.tabs_r);
+        assert!(many.new_tab.r + m.scale(48) <= many.caption[0].l);
+        // Private windows keep it left of the "Private" label.
+        let private = layout(&m, 1200, 40, 5, true, false);
+        assert!(private.new_tab.r < private.private_label.l);
     }
 
     #[test]

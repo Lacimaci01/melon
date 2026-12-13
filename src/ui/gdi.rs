@@ -395,6 +395,42 @@ impl Drop for Image {
     }
 }
 
+/// The application icon (icon group 1 in melon.exe's resources, built from
+/// res/melon.ico) at one pixel size, for drawing in the UI. Windows scales it
+/// from the nearest larger frame of the icon.
+pub struct Logo {
+    icon: windows_sys::Win32::UI::WindowsAndMessaging::HICON,
+    pub size: i32,
+}
+
+impl Logo {
+    pub fn load(size: i32) -> Option<Self> {
+        use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+        use windows_sys::Win32::UI::Controls::LoadIconWithScaleDown;
+        if size <= 0 {
+            return None;
+        }
+        let mut icon = null_mut();
+        // SAFETY: our own module; the resource id is passed as an ordinal
+        // (MAKEINTRESOURCE(1)); the icon handle is owned by the result.
+        let hr = unsafe { LoadIconWithScaleDown(GetModuleHandleW(null_mut()), 1 as _, size, size, &mut icon) };
+        (hr >= 0 && !icon.is_null()).then_some(Self { icon, size })
+    }
+
+    pub fn draw(&self, dc: HDC, x: i32, y: i32) {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{DI_NORMAL, DrawIconEx};
+        // SAFETY: owned icon handle, valid DC.
+        unsafe { DrawIconEx(dc, x, y, self.icon, self.size, self.size, 0, null_mut(), DI_NORMAL) };
+    }
+}
+
+impl Drop for Logo {
+    fn drop(&mut self) {
+        // SAFETY: icon created by LoadIconWithScaleDown, owned here.
+        unsafe { windows_sys::Win32::UI::WindowsAndMessaging::DestroyIcon(self.icon) };
+    }
+}
+
 /// Area-averaging resample of square RGBA, weighting color by alpha so
 /// transparent pixels do not darken edges.
 pub fn resample(rgba: &[u8], src: usize, dst: usize) -> Vec<u8> {

@@ -88,6 +88,14 @@ pub fn create(parent: HWND, id: usize, font: HFONT, cue: &str, notify: u32) -> H
     }
 }
 
+/// Replaces the placeholder text shown while the control is empty.
+pub fn set_cue(hwnd: HWND, cue: &str) {
+    let w = wide(cue);
+    // SAFETY: valid window and NUL-terminated text; wParam 1 keeps the cue
+    // visible while the control has focus.
+    unsafe { SendMessageW(hwnd, EM_SETCUEBANNER, 1, w.as_ptr() as LPARAM) };
+}
+
 pub fn set_font(hwnd: HWND, font: HFONT) {
     // SAFETY: valid window and font.
     unsafe { SendMessageW(hwnd, WM_SETFONT, font as WPARAM, 1) };

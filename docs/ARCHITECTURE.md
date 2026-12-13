@@ -80,7 +80,7 @@ Both run the same engine host code. Only `engine/bootstrap/` differs.
 ┌──────────────────────────── melon.exe (Rust) ────────────────────────────┐
 │ UI thread (Win32 message loop, no polling)                               │
 │   ui/      toolbar · address bar (native EDIT) · search selector popup   │
-│            tab strip · menu · start page (Restore Previous Session)      │
+│            tab strip · menu · start page (logo, search, Restore)         │
 │            library pages: history · bookmarks · downloads · settings     │
 │   browser/ tabs · navigation · session · history · bookmarks · downloads │
 │   search/  engines · resolver (URL vs. query, HTTPS preference, encoding)│
@@ -130,7 +130,8 @@ Both run the same engine host code. Only `engine/bootstrap/` differs.
   `Vec` until the user selects them. Inactive browsers set `docShellIsActive=false` and
   `renderLayers=false`, so Gecko throttles their timers and stops painting them.
 * **Native pages.** These pages are drawn by Rust and need no engine:
-  * the new-tab/start page with the **Restore Previous Session** button,
+  * the new-tab/start page: the logo, a search field (a native EDIT control on the page
+    window, which takes the focus in a new tab) and the **Restore Previous Session** button,
   * `melon:history`, `melon:bookmarks`, `melon:downloads`, `melon:settings`.
 
   While one of them is active, the Gecko window is hidden.

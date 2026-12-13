@@ -39,7 +39,7 @@ use crate::performance::Timeline;
 use crate::platform::windows::{SingleInstance, from_wide, wide};
 use crate::search::SearchEngines;
 use crate::storage::Database;
-use crate::ui::gdi::Fonts;
+use crate::ui::gdi::{Fonts, Logo};
 use crate::ui::pages::DownloadItem;
 use crate::ui::popup::Popup;
 use crate::ui::theme::{Metrics, color};
@@ -127,6 +127,8 @@ pub(crate) struct Res {
     pub fonts: Fonts,
     /// Height of a single-line EDIT control in the UI font.
     pub edit_h: i32,
+    /// The application logo at the start page's size for this DPI.
+    pub logo: Option<Logo>,
 }
 
 impl Res {
@@ -143,7 +145,8 @@ impl Res {
             ReleaseDC(null_mut(), dc);
             tm.tmHeight + 2
         };
-        Self { m, fonts, edit_h }
+        let logo = Logo::load(m.scale(crate::ui::pages::LOGO_SIZE));
+        Self { m, fonts, edit_h, logo }
     }
 }
 

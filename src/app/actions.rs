@@ -104,6 +104,9 @@ impl App {
                 }
             }
             win.scroll = 0;
+            // The new tab page's search field is one per window: unsent text
+            // does not follow the user to another tab.
+            address_bar::set_text(win.start_edit, "");
         }
         if !win.tabs.select(id) {
             return;
@@ -125,11 +128,13 @@ impl App {
     pub(crate) fn new_tab(&mut self, wid: u32) {
         let Some(win) = self.win_mut(wid) else { return };
         let id = win.tabs.add("", Placement::End, true);
+        // The new tab page's search field takes the focus (Ctrl+L still
+        // goes to the address bar).
         if let Some(t) = win.tabs.get_mut(id) {
-            t.focus = Focus::Address;
+            t.focus = Focus::Content;
         }
         self.activate_tab(wid, id);
-        self.focus_address(wid, true);
+        self.focus_start_search(wid);
     }
 
     /// Opens address-bar style input in a new tab.
@@ -565,9 +570,26 @@ impl App {
     }
 
     /// Address bar suggestions for the current text.
+    /// Suggestions for the address bar's text, under the address field.
     pub(crate) fn update_suggestions(&mut self, wid: u32) {
         let Some(win) = self.win(wid) else { return };
         let text = address_bar::text(win.address);
+        let field = win.toolbar.field;
+        let anchor = self.screen_rect(wid, field);
+        self.show_suggestions(wid, &text, anchor, field.w());
+    }
+
+    /// Suggestions for the new tab page's search field, under that field.
+    pub(crate) fn update_start_suggestions(&mut self, wid: u32) {
+        let Some(win) = self.win(wid) else { return };
+        let text = address_bar::text(win.start_edit);
+        let rc = super::client_rect(win.page);
+        let field = crate::ui::pages::start_layout(&win.res.m, rc.w(), rc.h(), win.scroll, win.res.edit_h).field;
+        let anchor = super::client_to_screen(win.page, field);
+        self.show_suggestions(wid, &text, anchor, field.w());
+    }
+
+    fn show_suggestions(&mut self, wid: u32, text: &str, anchor: Rect, min_w: i32) {
         let t = text.trim();
         if t.is_empty() {
             if self.popup_is(wid, PopupKind::Suggestions) {
@@ -613,10 +635,6 @@ impl App {
             }
             return;
         }
-        let Some(win) = self.win(wid) else { return };
-        let field = win.toolbar.field;
-        let anchor = self.screen_rect(wid, field);
-        let min_w = field.w();
         self.show_popup(wid, PopupKind::Suggestions, e, anchor, min_w, false, None, true);
     }
 
@@ -874,6 +892,7 @@ impl App {
             Action::ToggleBookmark => self.toggle_bookmark(wid),
             Action::ShowDownloads => self.open_internal(wid, InternalPage::Downloads),
             Action::FocusAddress => self.focus_address(wid, true),
+            Action::FocusStartSearch => self.focus_start_search(wid),
             Action::OpenPage(page) => self.open_internal(wid, page),
             Action::NewPrivateWindow => {
                 if self.open_private_window(&[]).is_none() {
@@ -899,6 +918,8 @@ impl App {
                 }
                 let ids: Vec<u32> = self.windows.iter().map(|w| w.id).collect();
                 for w in ids {
+                    // The new tab page's placeholder names the engine.
+                    self.layout_page(w);
                     self.invalidate(w);
                 }
             }

@@ -1,11 +1,11 @@
-//! Built-in pages drawn natively in the page window: new tab (with the
-//! "Restore Previous Session" button), history, bookmarks, downloads and
-//! the crashed-tab page. Each painter records its hits and returns the full
+//! Built-in pages drawn natively in the page window: new tab (logo, search
+//! field and the "Restore Previous Session" button), history, bookmarks,
+//! downloads and the crashed-tab page. Each painter records its hits and returns the full
 //! content height for scrolling.
 
 use windows_sys::Win32::Graphics::Gdi::HDC;
 
-use super::gdi::{self, Align, Fonts, Rect};
+use super::gdi::{self, Align, Fonts, Logo, Rect};
 use super::theme::{Metrics, color, glyph};
 use super::{Action, Hits, Pointer};
 use crate::browser::bookmarks::Bookmark;
@@ -109,18 +109,62 @@ fn row_hover(ctx: &PageCtx, actions: &[&Action]) -> bool {
 
 /* ---------------- new tab ---------------- */
 
+/// Size of the logo on the new tab page, in 96-DPI pixels. The logo is a
+/// square icon frame; the watermelon fills its width.
+pub const LOGO_SIZE: i32 = 112;
+
+/// Geometry of the new tab page's logo and search field (page coordinates).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StartLayout {
+    pub logo: Rect,
+    /// The drawn field; the EDIT control sits inside it at `edit`.
+    pub field: Rect,
+    pub glyph: Rect,
+    pub edit: Rect,
+    /// Where the content below the search field starts.
+    pub below: i32,
+}
+
+/// `edit_h` is the EDIT control's height for the UI font.
+pub fn start_layout(m: &Metrics, width: i32, height: i32, scroll: i32, edit_h: i32) -> StartLayout {
+    let top = (height / 6).max(m.scale(32)) - scroll;
+    let size = m.scale(LOGO_SIZE);
+    let logo = Rect::xywh((width - size) / 2, top, size, size);
+    let (l, r) = column(m, width);
+    let w = (r - l).min(m.scale(600));
+    let h = m.scale(44);
+    let field = Rect::xywh((width - w) / 2, logo.b + m.scale(16), w, h);
+    let glyph = Rect::xywh(field.l + m.scale(12), field.t, m.scale(24), h);
+    let edit_t = field.t + (h - edit_h) / 2;
+    let edit = Rect::new(glyph.r + m.scale(6), edit_t, (field.r - m.scale(14)).max(glyph.r + m.scale(46)), edit_t + edit_h);
+    StartLayout { logo, field, glyph, edit, below: field.b + m.scale(40) }
+}
+
 pub struct NewTabView<'a> {
     /// Tab count of the previous session, when it can be restored.
     pub restore: Option<usize>,
     pub bookmarks: &'a [Bookmark],
-    pub engine_name: &'a str,
     pub private: bool,
+    pub logo: Option<&'a Logo>,
+    /// Some(focused) when the search field is shown.
+    pub search: Option<bool>,
+    pub edit_h: i32,
 }
 
 pub fn paint_new_tab(ctx: &mut PageCtx, v: &NewTabView) -> i32 {
     let m = ctx.m;
     let (l, r) = column(m, ctx.width);
-    let mut y = (ctx.height / 5).max(m.scale(48)) - ctx.scroll;
+    let lay = start_layout(m, ctx.width, ctx.height, ctx.scroll, v.edit_h);
+    if let Some(logo) = v.logo {
+        logo.draw(ctx.dc, lay.logo.l, lay.logo.t);
+    }
+    if let Some(focused) = v.search {
+        gdi::fill(ctx.dc, lay.field, color::FIELD);
+        gdi::frame(ctx.dc, lay.field, if focused { color::FIELD_FOCUS } else { color::FIELD_BORDER });
+        gdi::glyph(ctx.dc, lay.glyph, glyph::SEARCH, ctx.fonts.icon, color::TEXT_FAINT);
+        ctx.hits.add(lay.field, Action::FocusStartSearch);
+    }
+    let mut y = lay.below;
 
     if v.private {
         let h = m.scale(36);
@@ -142,10 +186,6 @@ pub fn paint_new_tab(ctx: &mut PageCtx, v: &NewTabView) -> i32 {
         let br = Rect::xywh((ctx.width - w) / 2, y, w, h);
         button(ctx, br, &label, Action::RestoreSession, true);
         y += h + m.scale(40);
-    } else {
-        let hint = format!("Type an address, or search with {}", v.engine_name);
-        gdi::text(ctx.dc, Rect::new(l, y, r, y + m.scale(32)), &hint, ctx.fonts.ui, color::TEXT_FAINT, Align::Center);
-        y += m.scale(32) + m.scale(32);
     }
 
     if !v.bookmarks.is_empty() {
@@ -404,6 +444,31 @@ pub fn paint_crashed(ctx: &mut PageCtx, url: &str) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn start_page_logo_above_a_centered_field() {
+        for dpi in [96, 144, 192] {
+            let m = Metrics::new(dpi);
+            let edit_h = m.scale(18);
+            let lay = start_layout(&m, m.scale(1200), m.scale(800), 0, edit_h);
+            assert_eq!(lay.logo.w(), m.scale(LOGO_SIZE));
+            assert!(lay.logo.b < lay.field.t && lay.field.b < lay.below);
+            // Centered (within rounding) and capped in width.
+            assert!((lay.field.l - (m.scale(1200) - lay.field.r)).abs() <= 1);
+            assert!((lay.logo.l - (m.scale(1200) - lay.logo.r)).abs() <= 1);
+            assert_eq!(lay.field.w(), m.scale(600));
+            // The EDIT control sits inside the field, right of the glyph.
+            assert!(lay.edit.l > lay.glyph.r && lay.edit.r < lay.field.r);
+            assert!(lay.edit.t > lay.field.t && lay.edit.b < lay.field.b);
+        }
+        // Scrolling moves everything up; a narrow page keeps a usable field.
+        let m = Metrics::new(96);
+        let a = start_layout(&m, 1200, 800, 0, 18);
+        let b = start_layout(&m, 1200, 800, 50, 18);
+        assert_eq!(b.field.t, a.field.t - 50);
+        let narrow = start_layout(&m, 300, 400, 0, 18);
+        assert!(narrow.edit.w() >= 40);
+    }
 
     #[test]
     fn column_is_centered_and_bounded() {

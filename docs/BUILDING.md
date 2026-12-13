@@ -53,6 +53,16 @@ melon [--private] [url ...]
 A second `melon` started while one is running hands its URLs to the running instance (new
 tabs in its window) and exits.
 
+### Icon
+
+`build.rs` embeds `res/melon.ico` as icon resource 1 of `melon.exe` (Explorer, the taskbar
+and the start page logo all use it). The icon is made from `res/logo.png`; after changing the
+logo, regenerate it (Python 3, standard library only):
+
+```powershell
+python scripts\make_icon.py
+```
+
 ### Environment variables
 
 | Variable | Effect |
