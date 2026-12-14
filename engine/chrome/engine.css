@@ -8,6 +8,11 @@
   padding: 0;
 }
 
+/* Light theme (melon.exe sets melon-theme through the melon.theme.dark pref). */
+:root[melon-theme="light"] {
+  background-color: #ffffff;
+}
+
 #browsers {
   flex: 1;
   min-width: 0;

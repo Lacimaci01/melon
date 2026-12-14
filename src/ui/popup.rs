@@ -7,7 +7,7 @@ use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, HDC, MONITOR_DEFAULTTON
 
 use super::Action;
 use super::gdi::{self, Align, Fonts, Rect};
-use super::theme::{Metrics, color, glyph};
+use super::theme::{Metrics, glyph, pal};
 
 #[derive(Clone, Debug)]
 pub struct MenuItem {
@@ -169,38 +169,38 @@ impl Popup {
 
     pub fn paint(&self, dc: HDC, m: &Metrics, fonts: &Fonts) {
         let all = Rect::new(0, 0, self.width, self.height);
-        gdi::fill(dc, all, color::POPUP);
-        gdi::frame(dc, all, color::POPUP_BORDER);
+        gdi::fill(dc, all, pal().popup);
+        gdi::frame(dc, all, pal().popup_border);
         for (i, (e, r)) in self.entries.iter().zip(&self.rects).enumerate() {
             match e {
                 Entry::Separator => {
                     let y = r.t + r.h() / 2;
-                    gdi::fill(dc, Rect::new(r.l + m.scale(8), y, r.r - m.scale(8), y + 1), color::DIVIDER);
+                    gdi::fill(dc, Rect::new(r.l + m.scale(8), y, r.r - m.scale(8), y + 1), pal().divider);
                 }
                 Entry::Item(it) => {
                     let enabled = it.action.is_some();
                     if self.selected == Some(i) && enabled {
-                        gdi::fill(dc, *r, color::SELECTED);
+                        gdi::fill(dc, *r, pal().highlight);
                     }
                     let icon_r = Rect::xywh(r.l + m.scale(10), r.t + (r.h() - m.icon) / 2, m.icon, m.icon);
-                    let fg = if enabled { color::TEXT } else { color::TEXT_FAINT };
+                    let fg = if enabled { pal().text } else { pal().text_faint };
                     if it.checked {
                         gdi::glyph(dc, icon_r, glyph::CHECK, fonts.icon, fg);
                     } else if let Some(g) = it.icon {
-                        gdi::glyph(dc, icon_r, g, fonts.icon, if enabled { color::TEXT_DIM } else { color::TEXT_FAINT });
+                        gdi::glyph(dc, icon_r, g, fonts.icon, if enabled { pal().text_dim } else { pal().text_faint });
                     }
                     let text_l = icon_r.r + m.scale(12);
                     let right = r.r - m.scale(12);
                     if self.columns && !it.detail.is_empty() {
                         let split = text_l + (right - text_l) * 11 / 20;
                         gdi::text(dc, Rect::new(text_l, r.t, split - m.scale(12), r.b), &it.label, fonts.ui, fg, Align::Left);
-                        gdi::text(dc, Rect::new(split, r.t, right, r.b), &it.detail, fonts.small, color::TEXT_DIM, Align::Left);
+                        gdi::text(dc, Rect::new(split, r.t, right, r.b), &it.detail, fonts.small, pal().text_dim, Align::Left);
                     } else {
                         let dw = if it.detail.is_empty() { 0 } else { gdi::measure(&it.detail, fonts.small) };
                         let label_r = Rect::new(text_l, r.t, right - dw - if dw > 0 { m.scale(24) } else { 0 }, r.b);
                         gdi::text(dc, label_r, &it.label, fonts.ui, fg, Align::Left);
                         if dw > 0 {
-                            gdi::text(dc, Rect::new(right - dw, r.t, right, r.b), &it.detail, fonts.small, color::TEXT_FAINT, Align::Right);
+                            gdi::text(dc, Rect::new(right - dw, r.t, right, r.b), &it.detail, fonts.small, pal().text_faint, Align::Right);
                         }
                     }
                 }

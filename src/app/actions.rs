@@ -530,6 +530,8 @@ impl App {
             Entry::Item(MenuItem::new("Full screen", Action::Fullscreen).detail("F11")),
             Entry::Separator,
             Entry::Item(MenuItem::new("Settings", Action::OpenPage(InternalPage::Settings)).icon(glyph::SETTINGS)),
+            Entry::Item(MenuItem::new("Processes", Action::OpenPage(InternalPage::Processes)).detail("Shift+Esc").icon(glyph::PROCESSES)),
+            Entry::Item(MenuItem::new("About Melon", Action::OpenPage(InternalPage::About)).icon(glyph::INFO)),
             Entry::Separator,
             Entry::Item(MenuItem::new("Exit", Action::Exit)),
         ];
@@ -1033,6 +1035,23 @@ impl App {
             Action::FindClose => self.close_find(wid),
             Action::NoticeClose => self.clear_notice(wid),
             Action::RestartEngine => self.restart_engine(),
+            Action::SetTheme(mode) => {
+                self.settings.theme = mode;
+                self.save_appearance();
+            }
+            Action::SetAccent(id) => {
+                self.settings.accent = id.to_owned();
+                self.save_appearance();
+            }
+            Action::ShiftAutoTime { dark, minutes } => {
+                let day = i32::from(crate::ui::theme::MINUTES_PER_DAY);
+                let t = if dark { &mut self.settings.auto_dark } else { &mut self.settings.auto_light };
+                *t = (i32::from(*t) + i32::from(minutes)).rem_euclid(day) as u16;
+                self.save_appearance();
+            }
+            Action::SetFlag(id, value) => self.set_flag(id, value),
+            Action::KillProcess(pid) => self.kill_engine_process(pid),
+            Action::CopyDiagnostics => self.copy_diagnostics(wid),
             Action::ReloadCrashed => {
                 let Some(tab) = self.win_mut(wid).and_then(|w| w.tabs.active_mut()) else { return };
                 if tab.engine == EngineState::Crashed {
@@ -1121,6 +1140,7 @@ impl App {
             "history" => self.open_internal(wid, InternalPage::History),
             "bookmarks" => self.open_internal(wid, InternalPage::Bookmarks),
             "downloads" => self.open_internal(wid, InternalPage::Downloads),
+            "processes" => self.open_internal(wid, InternalPage::Processes),
             "private_window" => self.perform(wid, Action::NewPrivateWindow),
             "new_window" => match self.main_window() {
                 Some(main) => {

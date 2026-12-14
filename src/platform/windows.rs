@@ -257,6 +257,105 @@ pub fn local_time(unix_ms: i64) -> Option<LocalTime> {
     }
 }
 
+/// Minutes after local midnight, now.
+pub fn local_minutes_now() -> u16 {
+    // SAFETY: fills a plain struct.
+    let t = unsafe {
+        let mut t: windows_sys::Win32::Foundation::SYSTEMTIME = std::mem::zeroed();
+        windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut t);
+        t
+    };
+    t.wHour * 60 + t.wMinute
+}
+
+/* ---------------- theme ---------------- */
+
+/// Whether Windows apps use the dark theme (Settings > Personalization >
+/// Colors > "Choose your default app mode"). Windows keeps the choice in
+/// `AppsUseLightTheme` under the Personalize key and announces changes with
+/// WM_SETTINGCHANGE "ImmersiveColorSet". None if it cannot be read.
+pub fn system_prefers_dark() -> Option<bool> {
+    use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
+    let key = wide(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
+    let name = wide("AppsUseLightTheme");
+    let mut value: u32 = 0;
+    let mut size = std::mem::size_of::<u32>() as u32;
+    // SAFETY: NUL-terminated names and a DWORD-sized output buffer.
+    let r = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            key.as_ptr(),
+            name.as_ptr(),
+            RRF_RT_REG_DWORD,
+            null_mut(),
+            &mut value as *mut u32 as *mut _,
+            &mut size,
+        )
+    };
+    (r == 0).then_some(value == 0)
+}
+
+/// A REG_SZ value under HKEY_LOCAL_MACHINE, or None.
+fn hklm_string(key: &str, name: &str) -> Option<String> {
+    use windows_sys::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW};
+    let key = wide(key);
+    let name = wide(name);
+    let mut buf = [0u16; 256];
+    let mut size = std::mem::size_of_val(&buf) as u32;
+    // SAFETY: NUL-terminated names; the buffer size is passed in bytes.
+    let r = unsafe {
+        RegGetValueW(HKEY_LOCAL_MACHINE, key.as_ptr(), name.as_ptr(), RRF_RT_REG_SZ, null_mut(), buf.as_mut_ptr() as *mut _, &mut size)
+    };
+    (r == 0).then(|| from_wide(&buf))
+}
+
+fn hklm_dword(key: &str, name: &str) -> Option<u32> {
+    use windows_sys::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RegGetValueW};
+    let key = wide(key);
+    let name = wide(name);
+    let mut value: u32 = 0;
+    let mut size = std::mem::size_of::<u32>() as u32;
+    // SAFETY: NUL-terminated names and a DWORD-sized output buffer.
+    let r = unsafe {
+        RegGetValueW(HKEY_LOCAL_MACHINE, key.as_ptr(), name.as_ptr(), RRF_RT_REG_DWORD, null_mut(), &mut value as *mut u32 as *mut _, &mut size)
+    };
+    (r == 0).then_some(value)
+}
+
+/// "Windows 11 24H2 (build 26100.2605)", from the registry values Windows'
+/// own "About" page shows. ProductName still says "Windows 10" on Windows
+/// 11, so the name comes from the build number (22000 and later is 11).
+pub fn windows_version() -> String {
+    const KEY: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
+    let build: u32 = hklm_string(KEY, "CurrentBuildNumber").and_then(|b| b.parse().ok()).unwrap_or(0);
+    let name = if build >= 22000 { "Windows 11" } else { "Windows 10" };
+    let display = hklm_string(KEY, "DisplayVersion").unwrap_or_default();
+    let ubr = hklm_dword(KEY, "UBR").map(|u| format!(".{u}")).unwrap_or_default();
+    if build == 0 {
+        return "Windows (version unknown)".to_owned();
+    }
+    let display = if display.is_empty() { String::new() } else { format!(" {display}") };
+    format!("{name}{display} (build {build}{ubr})")
+}
+
+/// CPU time this process has used (user + kernel), in nanoseconds.
+pub fn current_process_cpu_ns() -> u64 {
+    use windows_sys::Win32::Foundation::FILETIME;
+    use windows_sys::Win32::System::Threading::GetProcessTimes;
+    // SAFETY: four FILETIME outputs; the pseudo handle needs no closing.
+    unsafe {
+        let mut c: FILETIME = std::mem::zeroed();
+        let mut e: FILETIME = std::mem::zeroed();
+        let mut k: FILETIME = std::mem::zeroed();
+        let mut u: FILETIME = std::mem::zeroed();
+        if GetProcessTimes(GetCurrentProcess(), &mut c, &mut e, &mut k, &mut u) == 0 {
+            return 0;
+        }
+        let ticks = |f: FILETIME| (u64::from(f.dwHighDateTime) << 32) | u64::from(f.dwLowDateTime);
+        (ticks(k) + ticks(u)) * 100
+    }
+}
+
 /* ---------------- shell ---------------- */
 
 /// Opens a file with its associated program.

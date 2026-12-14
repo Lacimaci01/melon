@@ -5,6 +5,7 @@
 
 pub mod address_bar;
 pub mod gdi;
+pub mod internal;
 pub mod pages;
 pub mod popup;
 pub mod search_selector;
@@ -16,6 +17,7 @@ pub mod toolbar;
 use crate::browser::engine::{DownloadAction, EditCommand};
 use crate::browser::tabs::TabId;
 use crate::search::InternalPage;
+use theme::ThemeMode;
 pub use gdi::Rect;
 
 /// Everything a click (or a menu item) can do.
@@ -82,6 +84,17 @@ pub enum Action {
     NoticeClose,
     RestartEngine,
     ReloadCrashed,
+    /// Settings > Appearance.
+    SetTheme(ThemeMode),
+    SetAccent(&'static str),
+    /// Moves an automatic-theme time by some minutes (dark: the dark time).
+    ShiftAutoTime { dark: bool, minutes: i16 },
+    /// melon://flags: on, off, or None for the engine default.
+    SetFlag(&'static str, Option<bool>),
+    /// melon://processes: ends a web content process.
+    KillProcess(u32),
+    /// melon://diagnostics: copies the report.
+    CopyDiagnostics,
 }
 
 impl Action {
@@ -143,9 +156,9 @@ impl Pointer {
     /// Background for a flat button in its current state, if any.
     pub fn button_bg(&self, a: &Action) -> Option<u32> {
         if self.is_pressed(a) {
-            Some(theme::color::PRESSED)
+            Some(theme::pal().pressed)
         } else if self.is_hover(a) {
-            Some(theme::color::HOVER)
+            Some(theme::pal().hover)
         } else {
             None
         }

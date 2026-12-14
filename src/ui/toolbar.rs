@@ -5,7 +5,7 @@
 use windows_sys::Win32::Graphics::Gdi::HDC;
 
 use super::gdi::{self, Align, Fonts, Rect};
-use super::theme::{Metrics, color, glyph};
+use super::theme::{Metrics, glyph, pal};
 use super::{Action, Hits, Pointer};
 use crate::browser::tabs::Security;
 
@@ -77,15 +77,15 @@ fn button(dc: HDC, fonts: &Fonts, r: Rect, g: char, action: Action, enabled: boo
             gdi::fill(dc, r, bg);
         }
     }
-    let c = if enabled { color::TEXT } else { color::TEXT_FAINT };
+    let c = if enabled { pal().text } else { pal().text_faint };
     gdi::glyph(dc, r, g, fonts.icon, c);
     hits.add(r, if enabled { action } else { Action::Inert });
 }
 
 pub fn paint(dc: HDC, m: &Metrics, fonts: &Fonts, lay: &ToolbarLayout, view: &ToolbarView, ptr: &Pointer, hits: &mut Hits) {
-    let bg = if view.private { color::PRIVATE_TOOLBAR } else { color::TOOLBAR };
+    let bg = if view.private { pal().private_toolbar } else { pal().toolbar };
     gdi::fill(dc, lay.bar, bg);
-    gdi::fill(dc, Rect::new(lay.bar.l, lay.bar.b - 1, lay.bar.r, lay.bar.b), color::DIVIDER);
+    gdi::fill(dc, Rect::new(lay.bar.l, lay.bar.b - 1, lay.bar.r, lay.bar.b), pal().divider);
 
     button(dc, fonts, lay.back, glyph::BACK, Action::Back, view.can_back, ptr, hits);
     button(dc, fonts, lay.forward, glyph::FORWARD, Action::Forward, view.can_forward, ptr, hits);
@@ -97,30 +97,30 @@ pub fn paint(dc: HDC, m: &Metrics, fonts: &Fonts, lay: &ToolbarLayout, view: &To
 
     // Address field with the engine selector at its left edge.
     let f = lay.field;
-    gdi::fill(dc, f, color::FIELD);
-    gdi::frame(dc, f, if view.address_focused { color::FIELD_FOCUS } else { color::FIELD_BORDER });
+    gdi::fill(dc, f, pal().field);
+    gdi::frame(dc, f, if view.address_focused { pal().field_focus } else { pal().field_border });
     hits.add(f, Action::FocusAddress);
 
     let e = lay.engine;
     if view.engine_menu_open {
-        gdi::fill(dc, e, color::PRESSED);
+        gdi::fill(dc, e, pal().pressed);
     } else if let Some(bgc) = ptr.button_bg(&Action::EngineMenu) {
         gdi::fill(dc, e, bgc);
     }
     let chevron_w = m.scale(16);
     let name_r = Rect::new(e.l + m.scale(10), e.t, e.r - chevron_w - m.scale(4), e.b);
-    gdi::text(dc, name_r, view.engine_name, fonts.small, color::TEXT, Align::Left);
-    gdi::glyph(dc, Rect::new(e.r - chevron_w - m.scale(6), e.t, e.r - m.scale(6), e.b), glyph::CHEVRON_DOWN, fonts.icon_small, color::TEXT_DIM);
-    gdi::fill(dc, Rect::new(e.r, e.t + m.scale(5), e.r + 1, e.b - m.scale(5)), color::FIELD_BORDER);
+    gdi::text(dc, name_r, view.engine_name, fonts.small, pal().text, Align::Left);
+    gdi::glyph(dc, Rect::new(e.r - chevron_w - m.scale(6), e.t, e.r - m.scale(6), e.b), glyph::CHEVRON_DOWN, fonts.icon_small, pal().text_dim);
+    gdi::fill(dc, Rect::new(e.r, e.t + m.scale(5), e.r + 1, e.b - m.scale(5)), pal().field_border);
     hits.add(e, Action::EngineMenu);
 
     let (g, c) = if view.native {
-        (glyph::SEARCH, color::TEXT_FAINT)
+        (glyph::SEARCH, pal().text_faint)
     } else {
         match view.security {
-            Security::Secure => (glyph::LOCK, color::TEXT_DIM),
-            Security::Insecure | Security::Broken => (glyph::WARNING, color::WARNING),
-            Security::None => (glyph::GLOBE, color::TEXT_FAINT),
+            Security::Secure => (glyph::LOCK, pal().text_dim),
+            Security::Insecure | Security::Broken => (glyph::WARNING, pal().warning),
+            Security::None => (glyph::GLOBE, pal().text_faint),
         }
     };
     gdi::glyph(dc, lay.security, g, fonts.icon, c);
@@ -130,7 +130,7 @@ pub fn paint(dc: HDC, m: &Metrics, fonts: &Fonts, lay: &ToolbarLayout, view: &To
             gdi::fill(dc, lay.zoom, bgc);
         }
         let pct = format!("{}%", (view.zoom * 100.0).round() as i32);
-        gdi::text(dc, lay.zoom, &pct, fonts.small, color::TEXT_DIM, Align::Center);
+        gdi::text(dc, lay.zoom, &pct, fonts.small, pal().text_dim, Align::Center);
         hits.add(lay.zoom, Action::ZoomReset);
     }
 
@@ -138,7 +138,7 @@ pub fn paint(dc: HDC, m: &Metrics, fonts: &Fonts, lay: &ToolbarLayout, view: &To
         if let Some(bgc) = ptr.button_bg(&Action::ToggleBookmark) {
             gdi::fill(dc, lay.star, bgc);
         }
-        let (g, c) = if view.bookmarked { (glyph::STAR_FILLED, color::TEXT) } else { (glyph::STAR, color::TEXT_DIM) };
+        let (g, c) = if view.bookmarked { (glyph::STAR_FILLED, pal().text) } else { (glyph::STAR, pal().text_dim) };
         gdi::glyph(dc, lay.star, g, fonts.icon, c);
         hits.add(lay.star, Action::ToggleBookmark);
     }
@@ -148,7 +148,7 @@ pub fn paint(dc: HDC, m: &Metrics, fonts: &Fonts, lay: &ToolbarLayout, view: &To
         if active {
             let d = lay.downloads;
             let w = m.scale(12);
-            gdi::fill(dc, Rect::xywh(d.l + (d.w() - w) / 2, d.b - m.scale(5), w, m.scale(2).max(1)), color::PROGRESS);
+            gdi::fill(dc, Rect::xywh(d.l + (d.w() - w) / 2, d.b - m.scale(5), w, m.scale(2).max(1)), pal().progress);
         }
     }
     button(dc, fonts, lay.menu, glyph::MENU, Action::AppMenu, true, ptr, hits);
@@ -156,7 +156,7 @@ pub fn paint(dc: HDC, m: &Metrics, fonts: &Fonts, lay: &ToolbarLayout, view: &To
     if view.loading && !view.native {
         let p = view.progress.clamp(0.05, 1.0);
         let w = ((lay.bar.w() as f32) * p) as i32;
-        gdi::fill(dc, Rect::new(lay.bar.l, lay.bar.b - m.progress_h, lay.bar.l + w, lay.bar.b), color::PROGRESS);
+        gdi::fill(dc, Rect::new(lay.bar.l, lay.bar.b - m.progress_h, lay.bar.l + w, lay.bar.b), pal().progress);
     }
 }
 

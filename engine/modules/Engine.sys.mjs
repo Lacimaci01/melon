@@ -54,6 +54,32 @@ function originalSpec(request) {
   }
 }
 
+// Preferences melon.exe may read and change over IPC (Settings > Appearance
+// and melon://flags). Anything else is refused.
+const MELON_PREFS = new Set([
+  "melon.theme.dark",
+  "layout.css.prefers-color-scheme.content-override",
+  "ui.systemUsesDarkTheme",
+  "widget.non-native-theme.use-theme-accent",
+  "ui.accentcolor",
+  "ui.accentcolortext",
+  "general.smoothScroll",
+  "privacy.globalprivacycontrol.enabled",
+  "media.autoplay.default",
+  "privacy.resistFingerprinting",
+  "gfx.webrender.software",
+]);
+
+// Process types whose process melon://processes may end: web content.
+// Ending one crashes its tabs, which Melon shows as crashed pages.
+const KILLABLE_PROCESS_TYPES = new Set([
+  "web",
+  "webIsolated",
+  "webServiceWorker",
+  "withCoopCoep",
+  "file",
+]);
+
 // How long a navigation Melon asked for is protected from a stale
 // HTTPS-First fallback (see TabProgressListener.guardTypedNav).
 const TYPED_NAV_GUARD_MS = 30000;
@@ -401,6 +427,7 @@ export const MelonEngine = {
   initWindow(ew) {
     this.windows.set(ew.id, ew);
     const { win } = ew;
+    this.applyThemeTo(ew);
     win.browserDOMWindow = new MelonBrowserDOMWindow(this, ew);
     // Gecko's certificate error page ("View Certificate", NetErrorParent)
     // calls this Firefox front-end function on the chrome window of a
@@ -609,6 +636,18 @@ export const MelonEngine = {
       case "clear_data":
         this.clearData(!!msg.cookies, !!msg.cache);
         return;
+      case "set_prefs":
+        this.setPrefs(msg.prefs, msg.clear);
+        return;
+      case "get_prefs":
+        this.sendPrefs(msg.names);
+        return;
+      case "proc_info":
+        this.sendProcInfo();
+        return;
+      case "kill_process":
+        this.killProcess(msg.pid);
+        return;
       case "ping": {
         // Answered after the window's next refresh, so a preceding select
         // or navigate has been processed by the chrome document.
@@ -627,6 +666,118 @@ export const MelonEngine = {
       default:
         this.log(`ignoring unknown message ${msg.t}`);
     }
+  },
+
+  /* ---------- preferences and theme ---------- */
+
+  setPrefs(prefs, clear) {
+    if (prefs && typeof prefs === "object") {
+      for (const [name, value] of Object.entries(prefs)) {
+        if (!MELON_PREFS.has(name)) {
+          this.log(`refusing pref ${name}`);
+          continue;
+        }
+        if (typeof value === "boolean") {
+          Services.prefs.setBoolPref(name, value);
+        } else if (Number.isSafeInteger(value)) {
+          Services.prefs.setIntPref(name, value);
+        } else if (typeof value === "string" && value.length <= 64) {
+          Services.prefs.setStringPref(name, value);
+        }
+      }
+    }
+    if (Array.isArray(clear)) {
+      for (const name of clear) {
+        if (MELON_PREFS.has(name)) {
+          Services.prefs.clearUserPref(name);
+        }
+      }
+    }
+    for (const ew of this.windows.values()) {
+      this.applyThemeTo(ew);
+    }
+  },
+
+  /** The engine window's own background follows Melon's theme, so a
+   *  resize never flashes the other theme's color. */
+  applyThemeTo(ew) {
+    const dark = Services.prefs.getBoolPref("melon.theme.dark", true);
+    ew.win.document.documentElement.setAttribute("melon-theme", dark ? "dark" : "light");
+  },
+
+  sendPrefs(names) {
+    const values = {};
+    for (const name of Array.isArray(names) ? names : []) {
+      if (!MELON_PREFS.has(name)) {
+        continue;
+      }
+      switch (Services.prefs.getPrefType(name)) {
+        case Services.prefs.PREF_BOOL:
+          values[name] = Services.prefs.getBoolPref(name);
+          break;
+        case Services.prefs.PREF_INT:
+          values[name] = Services.prefs.getIntPref(name);
+          break;
+        default:
+          values[name] = null;
+      }
+    }
+    this.send({ t: "prefs", values });
+  },
+
+  /* ---------- processes (melon://processes) ---------- */
+
+  async sendProcInfo() {
+    let main;
+    try {
+      main = await ChromeUtils.requestProcInfo();
+    } catch (e) {
+      this.log(`requestProcInfo failed: ${e}`);
+      this.send({ t: "proc_info", processes: [] });
+      return;
+    }
+    // Same mapping as Firefox's about:processes: a tab's top-level content
+    // window id is its browser's outerWindowID.
+    const tabByWindow = new Map();
+    for (const tab of this.tabs.values()) {
+      const id = tab.browser?.outerWindowID;
+      if (id != null) {
+        tabByWindow.set(id, tab.id);
+      }
+    }
+    const describe = p => ({
+      pid: p.pid,
+      type: String(p.type ?? ""),
+      origin: String(p.origin ?? "").slice(0, 300),
+      memory: Number(p.memory) || 0,
+      cpu: Number(p.cpuTime) || 0,
+      tabs: (p.windows ?? [])
+        .map(w => tabByWindow.get(w.outerWindowId))
+        .filter(id => id !== undefined),
+    });
+    const processes = [describe(main), ...(main.children ?? []).map(describe)];
+    this.send({ t: "proc_info", processes });
+  },
+
+  async killProcess(pid) {
+    if (!Number.isSafeInteger(pid) || pid <= 0) {
+      return;
+    }
+    let main;
+    try {
+      main = await ChromeUtils.requestProcInfo();
+    } catch (e) {
+      return;
+    }
+    const child = (main.children ?? []).find(c => c.pid === pid);
+    if (!child || !KILLABLE_PROCESS_TYPES.has(child.type)) {
+      this.log(`refusing to end process ${pid} (${child?.type})`);
+      return;
+    }
+    Cc["@mozilla.org/processtools-service;1"]
+      .getService(Ci.nsIProcessToolsService)
+      .kill(pid);
+    this.sendProcInfo();
   },
 
   /* ---------- site data ---------- */

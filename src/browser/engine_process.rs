@@ -46,6 +46,9 @@ pub struct EngineConfig {
     pub profile: PathBuf,
     /// Enables melon-engine.log in the profile.
     pub log: bool,
+    /// Preferences set from Melon's settings (theme, melon://flags), written
+    /// to user.js so the engine starts with them.
+    pub prefs: Vec<(String, super::engine::PrefValue)>,
 }
 
 impl EngineConfig {
@@ -55,6 +58,7 @@ impl EngineConfig {
             application_ini: engine_dir.join("application.ini"),
             profile: profile.to_owned(),
             log: std::env::var_os("MELON_ENGINE_LOG").is_some_and(|v| v == "1"),
+            prefs: Vec::new(),
         }
     }
 }
@@ -119,7 +123,7 @@ impl EngineProcess {
     /// messages are waiting; it should wake the UI thread (PostMessage).
     pub fn spawn(cfg: &EngineConfig, notify: Box<dyn Fn() + Send + Sync>) -> Result<Self, SpawnError> {
         std::fs::create_dir_all(&cfg.profile)?;
-        write_user_prefs(&cfg.profile, cfg.log, cfg.application_ini.parent())?;
+        write_user_prefs(&cfg.profile, cfg.log, cfg.application_ini.parent(), &cfg.prefs)?;
         if let Some(engine_dir) = cfg.application_ini.parent() {
             refresh_startup_cache(&cfg.profile, engine_dir);
         }
@@ -257,8 +261,13 @@ fn engine_fingerprint(dir: &Path) -> String {
 }
 
 /// Melon owns the engine profile; user.js carries the prefs it controls.
-fn write_user_prefs(profile: &Path, log: bool, engine_dir: Option<&Path>) -> std::io::Result<()> {
-    let text = user_prefs_text(log, engine_dir);
+fn write_user_prefs(
+    profile: &Path,
+    log: bool,
+    engine_dir: Option<&Path>,
+    prefs: &[(String, super::engine::PrefValue)],
+) -> std::io::Result<()> {
+    let text = user_prefs_text(log, engine_dir, prefs);
     let path = profile.join("user.js");
     if std::fs::read_to_string(&path).ok().as_deref() != Some(text.as_str()) {
         std::fs::write(path, text)?;
@@ -275,13 +284,26 @@ fn write_user_prefs(profile: &Path, log: bool, engine_dir: Option<&Path>) -> std
 /// access to more paths: comma separated, a trailing backslash meaning a
 /// whole directory. It is given exactly the engine host's directory, which
 /// holds only Melon's own engine files.
-fn user_prefs_text(log: bool, engine_dir: Option<&Path>) -> String {
+fn user_prefs_text(log: bool, engine_dir: Option<&Path>, prefs: &[(String, super::engine::PrefValue)]) -> String {
     let mut text =
         format!("// Written by melon.exe at every engine start. Do not edit.\nuser_pref(\"melon.engine.log\", {log});\n");
     if let Some(dir) = engine_dir.and_then(Path::to_str).filter(|d| !d.contains(',')) {
         let dir = format!("{}\\", dir.trim_end_matches('\\'));
         let literal = serde_json::to_string(&dir).unwrap_or_default();
         text.push_str(&format!("user_pref(\"security.sandbox.content.read_path_whitelist\", {literal});\n"));
+    }
+    for (name, value) in prefs {
+        // Names are Melon's own constants; anything unusual is skipped
+        // rather than escaped.
+        if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_')) {
+            continue;
+        }
+        let value = match value {
+            super::engine::PrefValue::Bool(b) => b.to_string(),
+            super::engine::PrefValue::Int(i) => i.to_string(),
+            super::engine::PrefValue::Str(s) => serde_json::to_string(s).unwrap_or_default(),
+        };
+        text.push_str(&format!("user_pref(\"{name}\", {value});\n"));
     }
     text
 }
@@ -589,13 +611,24 @@ mod tests {
 
     #[test]
     fn user_prefs() {
-        let t = user_prefs_text(true, Some(Path::new(r"C:\Program Files\Melon\engine")));
+        use crate::browser::engine::PrefValue;
+        let prefs = vec![
+            ("ui.systemUsesDarkTheme".to_owned(), PrefValue::Int(0)),
+            ("general.smoothScroll".to_owned(), PrefValue::Bool(false)),
+            ("ui.accentcolor".to_owned(), PrefValue::Str("#1f938c".into())),
+            ("bad\"name".to_owned(), PrefValue::Int(1)),
+        ];
+        let t = user_prefs_text(true, Some(Path::new(r"C:\Program Files\Melon\engine")), &prefs);
+        assert!(t.contains("user_pref(\"ui.systemUsesDarkTheme\", 0);"));
+        assert!(t.contains("user_pref(\"general.smoothScroll\", false);"));
+        assert!(t.contains("user_pref(\"ui.accentcolor\", \"#1f938c\");"));
+        assert!(!t.contains("bad"));
         assert!(t.contains("user_pref(\"melon.engine.log\", true);"));
         assert!(t.contains(
             r#"user_pref("security.sandbox.content.read_path_whitelist", "C:\\Program Files\\Melon\\engine\\");"#
         ));
         // A comma would split the list into other paths: no grant at all.
-        let t = user_prefs_text(false, Some(Path::new(r"C:\a,C:\Users")));
+        let t = user_prefs_text(false, Some(Path::new(r"C:\a,C:\Users")), &[]);
         assert!(!t.contains("read_path_whitelist"));
         assert!(t.contains("false"));
     }

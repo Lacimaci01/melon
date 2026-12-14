@@ -12,23 +12,44 @@ use super::tlds::TLDS;
 /// Longest input treated as a possible URL (data: URLs can be long).
 const MAX_URL_INPUT: usize = 2 * 1024 * 1024;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InternalPage {
     NewTab,
     History,
     Bookmarks,
     Downloads,
     Settings,
+    About,
+    Diagnostics,
+    Flags,
+    Processes,
 }
 
 impl InternalPage {
+    pub const ALL: [InternalPage; 9] = [
+        Self::NewTab,
+        Self::Settings,
+        Self::History,
+        Self::Downloads,
+        Self::Bookmarks,
+        Self::Diagnostics,
+        Self::About,
+        Self::Flags,
+        Self::Processes,
+    ];
+
+    /// The page's canonical address, `melon://<name>`.
     pub fn url(&self) -> &'static str {
         match self {
-            Self::NewTab => "melon:newtab",
-            Self::History => "melon:history",
-            Self::Bookmarks => "melon:bookmarks",
-            Self::Downloads => "melon:downloads",
-            Self::Settings => "melon:settings",
+            Self::NewTab => "melon://home",
+            Self::History => "melon://history",
+            Self::Bookmarks => "melon://bookmarks",
+            Self::Downloads => "melon://downloads",
+            Self::Settings => "melon://settings",
+            Self::About => "melon://about",
+            Self::Diagnostics => "melon://diagnostics",
+            Self::Flags => "melon://flags",
+            Self::Processes => "melon://processes",
         }
     }
 
@@ -39,10 +60,15 @@ impl InternalPage {
             Self::Bookmarks => "Bookmarks",
             Self::Downloads => "Downloads",
             Self::Settings => "Settings",
+            Self::About => "About Melon",
+            Self::Diagnostics => "Diagnostics",
+            Self::Flags => "Experimental features",
+            Self::Processes => "Processes",
         }
     }
 
-    /// Parses `melon:history`, `melon://history`, `melon:history/` etc.
+    /// Parses `melon://history`, and the older `melon:history` form, with or
+    /// without a trailing slash, in any case.
     pub fn parse(url: &str) -> Option<Self> {
         url.get(..6).filter(|s| s.eq_ignore_ascii_case("melon:"))?;
         let name = url[6..].trim_start_matches('/').trim_end_matches('/');
@@ -52,6 +78,10 @@ impl InternalPage {
             "bookmarks" => Some(Self::Bookmarks),
             "downloads" => Some(Self::Downloads),
             "settings" | "preferences" => Some(Self::Settings),
+            "about" | "version" => Some(Self::About),
+            "diagnostics" => Some(Self::Diagnostics),
+            "flags" | "experiments" => Some(Self::Flags),
+            "processes" | "tasks" => Some(Self::Processes),
             _ => None,
         }
     }
@@ -421,7 +451,15 @@ mod tests {
         assert_eq!(resolve("melon://settings/"), Resolution::Internal(InternalPage::Settings));
         assert_eq!(resolve("MELON:downloads"), Resolution::Internal(InternalPage::Downloads));
         assert_eq!(InternalPage::parse("melon:nope"), None);
-        for page in [InternalPage::NewTab, InternalPage::History, InternalPage::Bookmarks, InternalPage::Downloads, InternalPage::Settings] {
+        assert_eq!(resolve("melon://home"), Resolution::Internal(InternalPage::NewTab));
+        assert_eq!(resolve("melon://diagnostics"), Resolution::Internal(InternalPage::Diagnostics));
+        assert_eq!(resolve("melon://about"), Resolution::Internal(InternalPage::About));
+        assert_eq!(resolve("melon://flags"), Resolution::Internal(InternalPage::Flags));
+        assert_eq!(resolve("MELON://Processes/"), Resolution::Internal(InternalPage::Processes));
+        // Gecko's about: pages are still Gecko's.
+        assert!(matches!(resolve("about:config"), Resolution::Navigate { .. }));
+        for page in InternalPage::ALL {
+            assert!(page.url().starts_with("melon://"));
             assert_eq!(InternalPage::parse(page.url()), Some(page));
         }
     }

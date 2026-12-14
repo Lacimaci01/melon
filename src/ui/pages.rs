@@ -6,7 +6,7 @@
 use windows_sys::Win32::Graphics::Gdi::HDC;
 
 use super::gdi::{self, Align, Fonts, Logo, Rect};
-use super::theme::{Metrics, color, glyph};
+use super::theme::{Metrics, glyph, pal};
 use super::{Action, Hits, Pointer};
 use crate::browser::bookmarks::Bookmark;
 use crate::browser::downloads::{Download, DownloadState};
@@ -51,19 +51,20 @@ pub fn header_top(m: &Metrics) -> i32 {
 
 /// A flat text button; returns its rect.
 pub fn button(ctx: &mut PageCtx, r: Rect, label: &str, action: Action, primary: bool) -> Rect {
-    let base = if primary { color::SELECTED } else { color::BUTTON };
+    let base = if primary { pal().selected } else { pal().button };
     let bg = if ctx.ptr.is_pressed(&action) {
-        color::PRESSED
+        pal().pressed
     } else if ctx.ptr.is_hover(&action) {
-        color::BUTTON_HOVER
+        pal().button_hover
     } else {
         base
     };
     gdi::fill(ctx.dc, r, bg);
     if primary {
-        gdi::frame(ctx.dc, r, color::FIELD_FOCUS);
+        gdi::frame(ctx.dc, r, pal().field_focus);
     }
-    gdi::text(ctx.dc, r, label, ctx.fonts.ui, color::TEXT, Align::Center);
+    let fg = if primary && bg == base { pal().selected_text } else { pal().text };
+    gdi::text(ctx.dc, r, label, ctx.fonts.ui, fg, Align::Center);
     ctx.hits.add(r, action);
     r
 }
@@ -72,21 +73,21 @@ pub fn button_width(ctx: &PageCtx, label: &str) -> i32 {
     gdi::text_width(ctx.dc, label, ctx.fonts.ui) + ctx.m.scale(32)
 }
 
-fn icon_button(ctx: &mut PageCtx, r: Rect, g: char, action: Action) {
+pub(crate) fn icon_button(ctx: &mut PageCtx, r: Rect, g: char, action: Action) {
     if let Some(bg) = ctx.ptr.button_bg(&action) {
         gdi::fill(ctx.dc, r, bg);
     }
-    gdi::glyph(ctx.dc, r, g, ctx.fonts.icon, color::TEXT_DIM);
+    gdi::glyph(ctx.dc, r, g, ctx.fonts.icon, pal().text_dim);
     ctx.hits.add(r, action);
 }
 
 /// Page title with optional right-aligned buttons; returns the y below it.
-fn title_row(ctx: &mut PageCtx, title: &str, buttons: &[(&str, Action)]) -> i32 {
+pub(crate) fn title_row(ctx: &mut PageCtx, title: &str, buttons: &[(&str, Action)]) -> i32 {
     let m = ctx.m;
     let (l, r) = column(m, ctx.width);
     let y = header_top(m) - ctx.scroll;
     let h = m.scale(40);
-    gdi::text(ctx.dc, Rect::new(l, y, r, y + h), title, ctx.fonts.title, color::TEXT, Align::Left);
+    gdi::text(ctx.dc, Rect::new(l, y, r, y + h), title, ctx.fonts.title, pal().text, Align::Left);
     let mut x = r;
     for (label, action) in buttons.iter().rev() {
         let w = button_width(ctx, label);
@@ -97,13 +98,13 @@ fn title_row(ctx: &mut PageCtx, title: &str, buttons: &[(&str, Action)]) -> i32 
     y + h + m.scale(16)
 }
 
-fn empty_note(ctx: &mut PageCtx, y: i32, text: &str) -> i32 {
+pub(crate) fn empty_note(ctx: &mut PageCtx, y: i32, text: &str) -> i32 {
     let (l, r) = column(ctx.m, ctx.width);
-    gdi::text(ctx.dc, Rect::new(l, y, r, y + ctx.m.scale(40)), text, ctx.fonts.ui, color::TEXT_DIM, Align::Left);
+    gdi::text(ctx.dc, Rect::new(l, y, r, y + ctx.m.scale(40)), text, ctx.fonts.ui, pal().text_dim, Align::Left);
     y + ctx.m.scale(40)
 }
 
-fn row_hover(ctx: &PageCtx, actions: &[&Action]) -> bool {
+pub(crate) fn row_hover(ctx: &PageCtx, actions: &[&Action]) -> bool {
     actions.iter().any(|a| ctx.ptr.is_hover(a))
 }
 
@@ -159,19 +160,19 @@ pub fn paint_new_tab(ctx: &mut PageCtx, v: &NewTabView) -> i32 {
         logo.draw(ctx.dc, lay.logo.l, lay.logo.t);
     }
     if let Some(focused) = v.search {
-        gdi::fill(ctx.dc, lay.field, color::FIELD);
-        gdi::frame(ctx.dc, lay.field, if focused { color::FIELD_FOCUS } else { color::FIELD_BORDER });
-        gdi::glyph(ctx.dc, lay.glyph, glyph::SEARCH, ctx.fonts.icon, color::TEXT_FAINT);
+        gdi::fill(ctx.dc, lay.field, pal().field);
+        gdi::frame(ctx.dc, lay.field, if focused { pal().field_focus } else { pal().field_border });
+        gdi::glyph(ctx.dc, lay.glyph, glyph::SEARCH, ctx.fonts.icon, pal().text_faint);
         ctx.hits.add(lay.field, Action::FocusStartSearch);
     }
     let mut y = lay.below;
 
     if v.private {
         let h = m.scale(36);
-        gdi::text(ctx.dc, Rect::new(l, y, r, y + h), "Private window", ctx.fonts.title, color::TEXT, Align::Center);
+        gdi::text(ctx.dc, Rect::new(l, y, r, y + h), "Private window", ctx.fonts.title, pal().text, Align::Center);
         y += h + m.scale(8);
         let t = "Pages you open in this window are not saved to history, and their cookies and site data are deleted when the window closes. Downloads and bookmarks you create are kept.";
-        let used = gdi::paragraph(ctx.dc, Rect::new(l + m.scale(60), y, r - m.scale(60), y + m.scale(120)), t, ctx.fonts.ui, color::TEXT_DIM);
+        let used = gdi::paragraph(ctx.dc, Rect::new(l + m.scale(60), y, r - m.scale(60), y + m.scale(120)), t, ctx.fonts.ui, pal().text_dim);
         return y + used + ctx.scroll + m.scale(40);
     }
 
@@ -189,7 +190,7 @@ pub fn paint_new_tab(ctx: &mut PageCtx, v: &NewTabView) -> i32 {
     }
 
     if !v.bookmarks.is_empty() {
-        gdi::text(ctx.dc, Rect::new(l, y, r, y + m.scale(24)), "Bookmarks", ctx.fonts.ui_bold, color::TEXT_DIM, Align::Left);
+        gdi::text(ctx.dc, Rect::new(l, y, r, y + m.scale(24)), "Bookmarks", ctx.fonts.ui_bold, pal().text_dim, Align::Left);
         y += m.scale(32);
         let cols = ((r - l) / m.scale(200)).clamp(1, 4);
         let gap = m.scale(10);
@@ -200,12 +201,12 @@ pub fn paint_new_tab(ctx: &mut PageCtx, v: &NewTabView) -> i32 {
             let row = i as i32 / cols;
             let tr = Rect::xywh(l + c * (tile_w + gap), y + row * (tile_h + gap), tile_w, tile_h);
             let action = Action::Go(b.url.clone());
-            gdi::fill(ctx.dc, tr, if ctx.ptr.is_hover(&action) { color::CARD_HOVER } else { color::CARD });
+            gdi::fill(ctx.dc, tr, if ctx.ptr.is_hover(&action) { pal().card_hover } else { pal().card });
             let inner = tr.inset(m.scale(12), m.scale(8));
             let title = if b.title.trim().is_empty() { b.url.as_str() } else { b.title.as_str() };
-            gdi::text(ctx.dc, Rect::new(inner.l, inner.t, inner.r, inner.t + inner.h() / 2), title, ctx.fonts.ui, color::TEXT, Align::Left);
+            gdi::text(ctx.dc, Rect::new(inner.l, inner.t, inner.r, inner.t + inner.h() / 2), title, ctx.fonts.ui, pal().text, Align::Left);
             let host = host_of(&b.url).unwrap_or(&b.url);
-            gdi::text(ctx.dc, Rect::new(inner.l, inner.t + inner.h() / 2, inner.r, inner.b), host, ctx.fonts.small, color::TEXT_FAINT, Align::Left);
+            gdi::text(ctx.dc, Rect::new(inner.l, inner.t + inner.h() / 2, inner.r, inner.b), host, ctx.fonts.small, pal().text_faint, Align::Left);
             ctx.hits.add(tr, action);
         }
         let rows = (v.bookmarks.len() as i32 + cols - 1) / cols;
@@ -245,13 +246,13 @@ pub fn paint_history(ctx: &mut PageCtx, entries: &[HistoryEntry], query: &str, t
 
     // Search field frame; the EDIT control sits inside it.
     let field = Rect::new(l, y, l + m.scale(388), y + m.field_h);
-    gdi::fill(ctx.dc, field, color::FIELD);
-    gdi::frame(ctx.dc, field, color::FIELD_BORDER);
-    gdi::glyph(ctx.dc, Rect::xywh(l + m.scale(8), y, m.scale(20), m.field_h), glyph::SEARCH, ctx.fonts.icon, color::TEXT_FAINT);
+    gdi::fill(ctx.dc, field, pal().field);
+    gdi::frame(ctx.dc, field, pal().field_border);
+    gdi::glyph(ctx.dc, Rect::xywh(l + m.scale(8), y, m.scale(20), m.field_h), glyph::SEARCH, ctx.fonts.icon, pal().text_faint);
     y += m.field_h + m.scale(16);
 
     if !enabled {
-        gdi::text(ctx.dc, Rect::new(l, y, r, y + m.scale(28)), "History is turned off in Settings.", ctx.fonts.small, color::WARNING, Align::Left);
+        gdi::text(ctx.dc, Rect::new(l, y, r, y + m.scale(28)), "History is turned off in Settings.", ctx.fonts.small, pal().warning, Align::Left);
         y += m.scale(32);
     }
     if entries.is_empty() {
@@ -265,7 +266,7 @@ pub fn paint_history(ctx: &mut PageCtx, entries: &[HistoryEntry], query: &str, t
         let day = day_label(e.last_visit);
         if day != last_day {
             y += m.scale(8);
-            gdi::text(ctx.dc, Rect::new(l, y, r, y + m.scale(28)), &day, ctx.fonts.ui_bold, color::TEXT_DIM, Align::Left);
+            gdi::text(ctx.dc, Rect::new(l, y, r, y + m.scale(28)), &day, ctx.fonts.ui_bold, pal().text_dim, Align::Left);
             y += m.scale(28);
             last_day = day;
         }
@@ -277,22 +278,22 @@ pub fn paint_history(ctx: &mut PageCtx, entries: &[HistoryEntry], query: &str, t
         let go = Action::Go(e.url.clone());
         let del = Action::HistoryDelete(e.id);
         if row_hover(ctx, &[&go, &del]) {
-            gdi::fill(ctx.dc, rr, color::CARD);
+            gdi::fill(ctx.dc, rr, pal().card);
         }
         ctx.hits.add(rr, go);
         let t = Rect::new(rr.l + m.scale(10), rr.t, rr.l + m.scale(60), rr.b);
-        gdi::text(ctx.dc, t, &time_label(e.last_visit), ctx.fonts.small, color::TEXT_FAINT, Align::Left);
+        gdi::text(ctx.dc, t, &time_label(e.last_visit), ctx.fonts.small, pal().text_faint, Align::Left);
         let title = if e.title.trim().is_empty() { e.url.as_str() } else { e.title.as_str() };
         let mid = rr.l + (rr.w() * 11) / 20;
-        gdi::text(ctx.dc, Rect::new(t.r, rr.t, mid - m.scale(12), rr.b), title, ctx.fonts.ui, color::TEXT, Align::Left);
-        gdi::text(ctx.dc, Rect::new(mid, rr.t, rr.r - m.scale(40), rr.b), &e.url, ctx.fonts.small, color::TEXT_DIM, Align::Left);
+        gdi::text(ctx.dc, Rect::new(t.r, rr.t, mid - m.scale(12), rr.b), title, ctx.fonts.ui, pal().text, Align::Left);
+        gdi::text(ctx.dc, Rect::new(mid, rr.t, rr.r - m.scale(40), rr.b), &e.url, ctx.fonts.small, pal().text_dim, Align::Left);
         let dr = Rect::xywh(rr.r - m.scale(34), rr.t + (row_h - m.scale(28)) / 2, m.scale(28), m.scale(28));
         icon_button(ctx, dr, glyph::DELETE, del);
         y += row_h;
     }
     if truncated {
         y += m.scale(8);
-        gdi::text(ctx.dc, Rect::new(l, y, r, y + m.scale(28)), "Showing the most recent pages. Search to find older ones.", ctx.fonts.small, color::TEXT_FAINT, Align::Left);
+        gdi::text(ctx.dc, Rect::new(l, y, r, y + m.scale(28)), "Showing the most recent pages. Search to find older ones.", ctx.fonts.small, pal().text_faint, Align::Left);
         y += m.scale(28);
     }
     y + ctx.scroll + m.scale(24)
@@ -314,14 +315,14 @@ pub fn paint_bookmarks(ctx: &mut PageCtx, bookmarks: &[Bookmark]) -> i32 {
             let go = Action::Go(b.url.clone());
             let del = Action::BookmarkRemove(b.id);
             if row_hover(ctx, &[&go, &del]) {
-                gdi::fill(ctx.dc, rr, color::CARD);
+                gdi::fill(ctx.dc, rr, pal().card);
             }
             ctx.hits.add(rr, go);
-            gdi::glyph(ctx.dc, Rect::xywh(rr.l + m.scale(8), rr.t, m.scale(20), row_h), glyph::STAR, ctx.fonts.icon, color::TEXT_FAINT);
+            gdi::glyph(ctx.dc, Rect::xywh(rr.l + m.scale(8), rr.t, m.scale(20), row_h), glyph::STAR, ctx.fonts.icon, pal().text_faint);
             let title = if b.title.trim().is_empty() { b.url.as_str() } else { b.title.as_str() };
             let mid = rr.l + (rr.w() * 11) / 20;
-            gdi::text(ctx.dc, Rect::new(rr.l + m.scale(40), rr.t, mid - m.scale(12), rr.b), title, ctx.fonts.ui, color::TEXT, Align::Left);
-            gdi::text(ctx.dc, Rect::new(mid, rr.t, rr.r - m.scale(40), rr.b), &b.url, ctx.fonts.small, color::TEXT_DIM, Align::Left);
+            gdi::text(ctx.dc, Rect::new(rr.l + m.scale(40), rr.t, mid - m.scale(12), rr.b), title, ctx.fonts.ui, pal().text, Align::Left);
+            gdi::text(ctx.dc, Rect::new(mid, rr.t, rr.r - m.scale(40), rr.b), &b.url, ctx.fonts.small, pal().text_dim, Align::Left);
             let dr = Rect::xywh(rr.r - m.scale(34), rr.t + (row_h - m.scale(28)) / 2, m.scale(28), m.scale(28));
             icon_button(ctx, dr, glyph::DELETE, del);
         }
@@ -367,7 +368,7 @@ pub fn paint_downloads(ctx: &mut PageCtx, items: &[DownloadItem]) -> i32 {
         let d = &it.record;
         if y + row_h >= 0 && y <= ctx.height {
             let rr = Rect::new(l, y, r, y + row_h - m.scale(6));
-            gdi::fill(ctx.dc, rr, color::CARD);
+            gdi::fill(ctx.dc, rr, pal().card);
             let live = d.engine_id.is_some();
             let mut buttons: Vec<(char, DownloadAction)> = Vec::new();
             match d.state {
@@ -402,8 +403,8 @@ pub fn paint_downloads(ctx: &mut PageCtx, items: &[DownloadItem]) -> i32 {
             let half = rr.t + rr.h() / 2;
             let name = d.file_name();
             let name = if name.is_empty() { d.url.as_str() } else { name };
-            gdi::text(ctx.dc, Rect::new(text_l, rr.t + m.scale(4), text_r, half), name, ctx.fonts.ui, color::TEXT, Align::Left);
-            let status_color = if d.state == DownloadState::Failed { color::ERROR } else { color::TEXT_DIM };
+            gdi::text(ctx.dc, Rect::new(text_l, rr.t + m.scale(4), text_r, half), name, ctx.fonts.ui, pal().text, Align::Left);
+            let status_color = if d.state == DownloadState::Failed { pal().error } else { pal().text_dim };
             let mut status = status_line(d);
             if let Some(host) = host_of(&d.url) {
                 status = format!("{status}  ·  {host}");
@@ -412,9 +413,9 @@ pub fn paint_downloads(ctx: &mut PageCtx, items: &[DownloadItem]) -> i32 {
             if matches!(d.state, DownloadState::Downloading | DownloadState::Paused) {
                 if let Some(p) = d.progress() {
                     let bar = Rect::new(text_l, rr.b - m.scale(4), text_r, rr.b - m.scale(2));
-                    gdi::fill(ctx.dc, bar, color::DIVIDER);
+                    gdi::fill(ctx.dc, bar, pal().divider);
                     let w = (bar.w() as f32 * p.clamp(0.0, 1.0)) as i32;
-                    gdi::fill(ctx.dc, Rect::new(bar.l, bar.t, bar.l + w, bar.b), color::PROGRESS);
+                    gdi::fill(ctx.dc, Rect::new(bar.l, bar.t, bar.l + w, bar.b), pal().progress);
                 }
             }
         }
@@ -429,11 +430,12 @@ pub fn paint_crashed(ctx: &mut PageCtx, url: &str) -> i32 {
     let m = ctx.m;
     let (l, r) = column(m, ctx.width);
     let mut y = ctx.height / 4;
-    gdi::glyph(ctx.dc, Rect::new(l, y, r, y + m.scale(40)), glyph::WARNING, ctx.fonts.title, color::WARNING);
+    // The icon font: the text fonts have no glyph at this code point.
+    gdi::glyph(ctx.dc, Rect::new(l, y, r, y + m.scale(40)), glyph::WARNING, ctx.fonts.icon, pal().warning);
     y += m.scale(48);
-    gdi::text(ctx.dc, Rect::new(l, y, r, y + m.scale(36)), "This tab crashed", ctx.fonts.title, color::TEXT, Align::Center);
+    gdi::text(ctx.dc, Rect::new(l, y, r, y + m.scale(36)), "This tab crashed", ctx.fonts.title, pal().text, Align::Center);
     y += m.scale(40);
-    gdi::text(ctx.dc, Rect::new(l, y, r, y + m.scale(24)), url, ctx.fonts.small, color::TEXT_DIM, Align::Center);
+    gdi::text(ctx.dc, Rect::new(l, y, r, y + m.scale(24)), url, ctx.fonts.small, pal().text_dim, Align::Center);
     y += m.scale(40);
     let label = "Reload tab";
     let w = button_width(ctx, label);

@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use windows_sys::Win32::Graphics::Gdi::HDC;
 
 use super::gdi::{self, Align, Fonts, Image, Rect};
-use super::theme::{Metrics, color, glyph};
+use super::theme::{Metrics, glyph, pal};
 use super::{Action, Hits, Pointer};
 use crate::browser::tabs::{EngineState, Tab, TabId, TabList};
 use crate::search::InternalPage;
@@ -76,20 +76,24 @@ fn page_glyph(tab: &Tab) -> Option<char> {
         Some(InternalPage::Bookmarks) => Some(glyph::STAR),
         Some(InternalPage::Downloads) => Some(glyph::DOWNLOAD),
         Some(InternalPage::Settings) => Some(glyph::SETTINGS),
+        Some(InternalPage::About) => Some(glyph::INFO),
+        Some(InternalPage::Diagnostics) => Some(glyph::DIAGNOSTIC),
+        Some(InternalPage::Flags) => Some(glyph::FLAG),
+        Some(InternalPage::Processes) => Some(glyph::PROCESSES),
         None => None,
     }
 }
 
 pub fn paint(dc: HDC, m: &Metrics, fonts: &Fonts, width: i32, view: &StripView, ptr: &Pointer, hits: &mut Hits) {
-    let strip_bg = if view.private { color::PRIVATE_STRIP } else { color::STRIP };
-    let toolbar_bg = if view.private { color::PRIVATE_TOOLBAR } else { color::TOOLBAR };
+    let strip_bg = if view.private { pal().private_strip } else { pal().strip };
+    let toolbar_bg = if view.private { pal().private_toolbar } else { pal().toolbar };
     gdi::fill(dc, Rect::new(0, 0, width, m.strip_h), strip_bg);
 
     let tabs = view.tabs.tabs();
     let active = view.tabs.active_index();
     let lay = layout(m, width, tabs.len(), active, view.private, view.maximized);
     let clip_r = lay.tabs_r;
-    let text_color = if view.active_window { color::TEXT } else { color::TEXT_DIM };
+    let text_color = if view.active_window { pal().text } else { pal().text_dim };
 
     for (i, (tab, r)) in tabs.iter().zip(&lay.tabs).enumerate() {
         if r.r <= m.pad || r.l >= clip_r {
@@ -103,7 +107,7 @@ pub fn paint(dc: HDC, m: &Metrics, fonts: &Fonts, width: i32, view: &StripView, 
         if is_active {
             gdi::fill(dc, r, toolbar_bg);
         } else if hovered {
-            gdi::fill(dc, r.inset(0, 0), color::TAB_HOVER);
+            gdi::fill(dc, r.inset(0, 0), pal().tab_hover);
         } else {
             let next_highlighted = tabs.get(i + 1).is_some_and(|t| {
                 i + 1 == active
@@ -112,7 +116,7 @@ pub fn paint(dc: HDC, m: &Metrics, fonts: &Fonts, width: i32, view: &StripView, 
             });
             if i + 1 < tabs.len() && !next_highlighted {
                 let h = m.scale(8);
-                gdi::fill(dc, Rect::new(r.r - 1, r.t + h, r.r, r.b - h), color::DIVIDER);
+                gdi::fill(dc, Rect::new(r.r - 1, r.t + h, r.r, r.b - h), pal().divider);
             }
         }
         hits.add(r, select);
@@ -124,11 +128,11 @@ pub fn paint(dc: HDC, m: &Metrics, fonts: &Fonts, width: i32, view: &StripView, 
 
         let icon_x = if narrow && !show_close { r.l + (r.w() - m.icon) / 2 } else { r.l + m.scale(10) };
         let icon_r = Rect::xywh(icon_x, r.t + (r.h() - m.icon) / 2, m.icon, m.icon);
-        let dim = if is_active { color::TEXT } else { color::TEXT_DIM };
+        let dim = if is_active { pal().text } else { pal().text_dim };
         let has_icon = !(narrow && show_close);
         if has_icon {
             if tab.engine == EngineState::Crashed {
-                gdi::glyph(dc, icon_r, glyph::WARNING, fonts.icon, color::WARNING);
+                gdi::glyph(dc, icon_r, glyph::WARNING, fonts.icon, pal().warning);
             } else if tab.loading {
                 gdi::glyph(dc, icon_r, glyph::SYNC, fonts.icon, dim);
             } else if let Some(img) = view.icons.get(&tab.id) {
@@ -136,7 +140,7 @@ pub fn paint(dc: HDC, m: &Metrics, fonts: &Fonts, width: i32, view: &StripView, 
             } else if let Some(g) = page_glyph(tab) {
                 gdi::glyph(dc, icon_r, g, fonts.icon, dim);
             } else if !tab.url.is_empty() || tab.pending_url.is_some() {
-                gdi::glyph(dc, icon_r, glyph::GLOBE, fonts.icon, color::TEXT_FAINT);
+                gdi::glyph(dc, icon_r, glyph::GLOBE, fonts.icon, pal().text_faint);
             }
         }
 
@@ -145,7 +149,7 @@ pub fn paint(dc: HDC, m: &Metrics, fonts: &Fonts, width: i32, view: &StripView, 
             let text_r = if show_close { close_r.l - m.scale(4) } else { r.r - m.scale(8) };
             let title = tab.display_title();
             let title = if title.is_empty() { "New Tab" } else { title };
-            let c = if is_active { text_color } else { color::TEXT_DIM };
+            let c = if is_active { text_color } else { pal().text_dim };
             gdi::text(dc, Rect::new(text_l, r.t, text_r, r.b), title, fonts.small, c, Align::Left);
         }
 
@@ -160,10 +164,10 @@ pub fn paint(dc: HDC, m: &Metrics, fonts: &Fonts, width: i32, view: &StripView, 
     }
 
     if view.private {
-        gdi::text(dc, lay.private_label, "Private", fonts.small, color::TEXT_DIM, Align::Right);
+        gdi::text(dc, lay.private_label, "Private", fonts.small, pal().text_dim, Align::Right);
     }
 
-    let glyph_color = if view.active_window { color::TEXT } else { color::TEXT_FAINT };
+    let glyph_color = if view.active_window { pal().text } else { pal().text_faint };
     if let Some(bg) = ptr.button_bg(&Action::NewTab) {
         gdi::fill(dc, lay.new_tab, bg);
     }
@@ -178,7 +182,7 @@ pub fn paint(dc: HDC, m: &Metrics, fonts: &Fonts, width: i32, view: &StripView, 
     ] {
         let mut c = glyph_color;
         if action == Action::CloseWindow && (ptr.is_hover(&action) || ptr.is_pressed(&action)) {
-            gdi::fill(dc, r, color::CLOSE_HOVER);
+            gdi::fill(dc, r, pal().close_hover);
             c = 0x00ff_ffff;
         } else if let Some(bg) = ptr.button_bg(&action) {
             gdi::fill(dc, r, bg);

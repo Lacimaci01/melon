@@ -116,6 +116,15 @@ pub enum Command {
     CloseWindow { window: u32 },
     /// Clears Gecko-side site data: cookies and site storage, and/or caches.
     ClearData { cookies: bool, cache: bool },
+    /// Sets (or with `clear`, resets) engine preferences. The engine accepts
+    /// only the names in its MELON_PREFS list.
+    SetPrefs { prefs: Vec<(String, PrefValue)>, clear: Vec<String> },
+    /// Asks for `prefs` with the current values of these preferences.
+    GetPrefs { names: Vec<String> },
+    /// Asks for `proc_info`: Gecko's processes with memory and CPU time.
+    ProcInfo,
+    /// Ends a web content process (melon://processes).
+    KillProcess { pid: u32 },
     /// Answered with `pong` after the window's next refresh (benchmarks).
     Ping { window: u32, seq: u64 },
     Shutdown,
@@ -173,6 +182,16 @@ impl Command {
             Self::OpenWindow { window, private } => json!({ "t": "open_window", "window": window, "private": private }),
             Self::CloseWindow { window } => json!({ "t": "close_window", "window": window }),
             Self::ClearData { cookies, cache } => json!({ "t": "clear_data", "cookies": cookies, "cache": cache }),
+            Self::SetPrefs { prefs, clear } => {
+                let mut map = Map::new();
+                for (name, v) in prefs {
+                    map.insert(name.clone(), v.to_json());
+                }
+                json!({ "t": "set_prefs", "prefs": map, "clear": clear })
+            }
+            Self::GetPrefs { names } => json!({ "t": "get_prefs", "names": names }),
+            Self::ProcInfo => json!({ "t": "proc_info" }),
+            Self::KillProcess { pid } => json!({ "t": "kill_process", "pid": pid }),
             Self::Ping { window, seq } => json!({ "t": "ping", "window": window, "seq": seq }),
             Self::Shutdown => json!({ "t": "shutdown" }),
         }
@@ -229,7 +248,49 @@ pub enum Event {
     DataCleared { failed: u32 },
     /// Reply to `ping`.
     Pong { seq: u64 },
+    /// Reply to `get_prefs`: name -> value (None: no such pref).
+    Prefs { values: Vec<(String, Option<PrefValue>)> },
+    /// Reply to `proc_info`; the first entry is the engine's main process.
+    ProcInfo { processes: Vec<ProcEntry> },
 }
+
+/// A Gecko preference value as it crosses IPC.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PrefValue {
+    Bool(bool),
+    Int(i32),
+    Str(String),
+}
+
+impl PrefValue {
+    fn to_json(&self) -> Value {
+        match self {
+            Self::Bool(b) => json!(b),
+            Self::Int(i) => json!(i),
+            Self::Str(s) => json!(s),
+        }
+    }
+}
+
+/// One Gecko process, from `ChromeUtils.requestProcInfo()`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProcEntry {
+    pub pid: u32,
+    /// Gecko's process type: "browser" (main), "web", "webIsolated", "gpu",
+    /// "socket", "rdd", "utility", ...
+    pub kind: String,
+    /// Site of an isolated web content process, else empty.
+    pub origin: String,
+    /// Resident unique memory, bytes.
+    pub memory: u64,
+    /// CPU time used so far, nanoseconds.
+    pub cpu_ns: u64,
+    /// Melon tabs whose top-level page runs in this process.
+    pub tabs: Vec<TabId>,
+}
+
+const MAX_PROCESSES: usize = 512;
+const MAX_PREFS: usize = 64;
 
 fn text(m: &Map<String, Value>, k: &str, max: usize) -> Option<String> {
     let s = m.get(k)?.as_str()?;
@@ -384,6 +445,57 @@ impl Event {
                 failed: m.get("failed").and_then(Value::as_u64).and_then(|f| u32::try_from(f).ok()).unwrap_or(0),
             },
             "pong" => Self::Pong { seq: m.get("seq").and_then(Value::as_u64).unwrap_or(0) },
+            "prefs" => {
+                let values = m.get("values")?.as_object()?;
+                if values.len() > MAX_PREFS {
+                    return None;
+                }
+                let values = values
+                    .iter()
+                    .filter(|(k, _)| k.len() <= 128)
+                    .map(|(k, v)| {
+                        let v = match v {
+                            Value::Bool(b) => Some(PrefValue::Bool(*b)),
+                            Value::Number(n) => n.as_i64().and_then(|i| i32::try_from(i).ok()).map(PrefValue::Int),
+                            Value::String(s) if s.len() <= 256 => Some(PrefValue::Str(s.clone())),
+                            _ => None,
+                        };
+                        (k.clone(), v)
+                    })
+                    .collect();
+                Self::Prefs { values }
+            }
+            "proc_info" => {
+                let list = m.get("processes")?.as_array()?;
+                if list.len() > MAX_PROCESSES {
+                    return None;
+                }
+                let processes = list
+                    .iter()
+                    .filter_map(Value::as_object)
+                    .filter_map(|p| {
+                        Some(ProcEntry {
+                            pid: u32::try_from(p.get("pid")?.as_u64()?).ok().filter(|&p| p > 0)?,
+                            kind: text_or_empty(p, "type", 32),
+                            origin: text_or_empty(p, "origin", 300),
+                            memory: p.get("memory").and_then(Value::as_f64).unwrap_or(0.0).max(0.0) as u64,
+                            cpu_ns: p.get("cpu").and_then(Value::as_f64).unwrap_or(0.0).max(0.0) as u64,
+                            tabs: p
+                                .get("tabs")
+                                .and_then(Value::as_array)
+                                .map(|t| {
+                                    t.iter()
+                                        .filter_map(Value::as_u64)
+                                        .filter(|&v| v > 0 && v < (1u64 << 53))
+                                        .take(1024)
+                                        .collect()
+                                })
+                                .unwrap_or_default(),
+                        })
+                    })
+                    .collect();
+                Self::ProcInfo { processes }
+            }
             _ => return None,
         })
     }
@@ -468,6 +580,41 @@ mod tests {
         assert_eq!(s.to_json()["id"], Value::Null);
         let e = Command::Edit { id: 1, cmd: EditCommand::SelectAll };
         assert_eq!(e.to_json()["cmd"], "select_all");
+        let p = Command::SetPrefs {
+            prefs: vec![("ui.systemUsesDarkTheme".into(), PrefValue::Int(1)), ("general.smoothScroll".into(), PrefValue::Bool(false))],
+            clear: vec!["ui.accentcolor".into()],
+        };
+        assert_eq!(
+            p.to_json(),
+            json!({"t":"set_prefs","prefs":{"ui.systemUsesDarkTheme":1,"general.smoothScroll":false},"clear":["ui.accentcolor"]})
+        );
+        assert_eq!(Command::KillProcess { pid: 42 }.to_json(), json!({"t":"kill_process","pid":42}));
+    }
+
+    #[test]
+    fn parses_prefs_and_processes() {
+        assert_eq!(
+            parse(json!({"t":"prefs","values":{"a":true,"b":3,"c":null,"d":"x"}})),
+            Some(Event::Prefs {
+                values: vec![
+                    ("a".into(), Some(PrefValue::Bool(true))),
+                    ("b".into(), Some(PrefValue::Int(3))),
+                    ("c".into(), None),
+                    ("d".into(), Some(PrefValue::Str("x".into()))),
+                ]
+            })
+        );
+        let ev = parse(json!({"t":"proc_info","processes":[
+            {"pid":10,"type":"browser","origin":"","memory":1048576,"cpu":2.5e9,"tabs":[]},
+            {"pid":11,"type":"webIsolated","origin":"https://example.com","memory":5,"cpu":7,"tabs":[3,0,-1]},
+            {"pid":0,"type":"web"}
+        ]}))
+        .unwrap();
+        let Event::ProcInfo { processes } = ev else { panic!() };
+        assert_eq!(processes.len(), 2, "pid 0 dropped");
+        assert_eq!(processes[0].cpu_ns, 2_500_000_000);
+        assert_eq!(processes[1].tabs, vec![3]);
+        assert_eq!(parse(json!({"t":"proc_info"})), None);
     }
 
     #[test]

@@ -52,6 +52,11 @@ impl Timeline {
     pub fn marks(&self) -> &[(Mark, Duration)] {
         &self.marks
     }
+
+    /// When the process started.
+    pub fn started(&self) -> Instant {
+        self.start
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

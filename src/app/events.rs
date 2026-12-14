@@ -31,10 +31,12 @@ impl App {
 
     fn handle_event(&mut self, ev: Event) {
         match ev {
-            Event::Hello { gecko, hwnd, .. } => {
+            Event::Hello { gecko, hwnd, pid, .. } => {
                 self.link = Link::Connected;
                 self.gecko_version = gecko;
+                self.gecko_pid = pid;
                 self.timeline.mark(Mark::EngineConnected);
+                self.send_engine_prefs();
                 match self.main_window() {
                     Some(wid) => self.attach_gecko(wid, hwnd),
                     None => self.main_gecko_hwnd = Some(hwnd),
@@ -283,6 +285,8 @@ impl App {
             }
             // Only benchmarks send pings; bench_event above consumed it.
             Event::Pong { .. } => {}
+            Event::Prefs { values } => self.on_prefs(values),
+            Event::ProcInfo { processes } => self.on_proc_info(processes),
         }
     }
 
@@ -350,7 +354,7 @@ impl App {
 
     pub(crate) fn invalidate_pages_showing(&self, page: InternalPage) {
         for w in &self.windows {
-            if w.active_tab().filter(|t| t.is_native()).and_then(|t| t.internal_page()) == Some(page.clone()) {
+            if w.active_tab().filter(|t| t.is_native()).and_then(|t| t.internal_page()) == Some(page) {
                 self.invalidate_page(w.id);
             }
         }

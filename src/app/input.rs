@@ -97,6 +97,7 @@ pub(crate) fn shortcut_for(vk: u16, ctrl: bool, shift: bool, alt: bool, in_edit:
         (false, true, false) => match vk {
             VK_F5 => "reload_bypass",
             VK_F3 => "find_prev",
+            VK_ESCAPE => "processes",
             _ => return None,
         },
         _ => return None,
@@ -161,6 +162,29 @@ impl App {
     pub(crate) fn main_message(&mut self, wid: u32, hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
         self.win(wid)?;
         match msg {
+            WM_SETTINGCHANGE => {
+                // The Windows app theme changed ("ImmersiveColorSet").
+                if lparam != 0 {
+                    // SAFETY: for WM_SETTINGCHANGE a non-zero lParam is a
+                    // NUL-terminated string from the system.
+                    let area = unsafe {
+                        let p = lparam as *const u16;
+                        let mut n = 0;
+                        while n < 64 && *p.add(n) != 0 {
+                            n += 1;
+                        }
+                        String::from_utf16_lossy(std::slice::from_raw_parts(p, n))
+                    };
+                    if area == "ImmersiveColorSet" {
+                        self.on_system_theme_change();
+                    }
+                }
+                None
+            }
+            WM_TIMECHANGE => {
+                self.on_system_theme_change();
+                None
+            }
             WM_PAINT => {
                 self.paint_main(wid);
                 Some(0)

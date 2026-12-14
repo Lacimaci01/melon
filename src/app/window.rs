@@ -13,9 +13,6 @@ use std::ptr::{null, null_mut};
 use std::rc::Rc;
 
 use windows_sys::Win32::Foundation::{HWND, RECT};
-use windows_sys::Win32::Graphics::Dwm::{
-    DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute,
-};
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
@@ -31,10 +28,11 @@ use crate::performance::Mark;
 use crate::platform::windows::wide;
 use crate::search::InternalPage;
 use crate::ui::gdi::{self, Align, BackBuffer, Image, Rect};
+use crate::ui::internal;
 use crate::ui::pages::{self, NewTabView, PageCtx};
 use crate::ui::settings::{self, SettingsView};
 use crate::ui::tab_bar::{self, StripView};
-use crate::ui::theme::{color, glyph};
+use crate::ui::theme::{glyph, pal};
 use crate::ui::toolbar::{self, ToolbarLayout, ToolbarView};
 use crate::ui::{Action, Hits, Pointer, address_bar};
 
@@ -243,16 +241,7 @@ impl App {
         let res = self.res_for(dpi);
         let m = res.m;
 
-        // Dark frame (Windows 11 draws the 1px border in this color).
-        // SAFETY: attribute values of the documented sizes.
-        unsafe {
-            let dark: i32 = 1;
-            DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE as u32, &dark as *const i32 as *const _, 4);
-            let border: u32 = color::DIVIDER;
-            DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR as u32, &border as *const u32 as *const _, 4);
-            let caption: u32 = if private { color::PRIVATE_STRIP } else { color::STRIP };
-            DwmSetWindowAttribute(hwnd, DWMWA_CAPTION_COLOR as u32, &caption as *const u32 as *const _, 4);
-        }
+        super::appearance::apply_frame_colors(hwnd, private);
 
         let page_class = wide(super::CLASS_PAGE);
         // SAFETY: child window creation.
@@ -562,35 +551,35 @@ impl App {
             }
             if let Some(n) = &win.notice {
                 let r = Rect::new(0, win.chrome_h(), rc.w(), win.chrome_h() + m.notice_h);
-                gdi::fill(dc, r, color::NOTICE);
-                gdi::glyph(dc, Rect::xywh(r.l + m.pad, r.t, m.scale(24), r.h()), glyph::WARNING, fonts.icon, color::WARNING);
+                gdi::fill(dc, r, pal().notice);
+                gdi::glyph(dc, Rect::xywh(r.l + m.pad, r.t, m.scale(24), r.h()), glyph::WARNING, fonts.icon, pal().warning);
                 let close = Rect::xywh(r.r - m.scale(36), r.t + (r.h() - m.scale(26)) / 2, m.scale(26), m.scale(26));
                 let mut text_r = Rect::new(r.l + m.pad + m.scale(32), r.t, close.l - m.pad, r.b);
                 if let Some((label, action)) = &n.action {
                     let w = gdi::text_width(dc, label, fonts.ui) + m.scale(24);
                     let br = Rect::xywh(close.l - m.pad - w, r.t + (r.h() - m.scale(24)) / 2, w, m.scale(24));
-                    let bg = if win.ptr.is_hover(action) { color::BUTTON_HOVER } else { color::BUTTON };
+                    let bg = if win.ptr.is_hover(action) { pal().button_hover } else { pal().button };
                     gdi::fill(dc, br, bg);
-                    gdi::text(dc, br, label, fonts.ui, color::TEXT, Align::Center);
+                    gdi::text(dc, br, label, fonts.ui, pal().text, Align::Center);
                     win.hits.add(br, action.clone());
                     text_r.r = br.l - m.pad;
                 }
-                gdi::text(dc, text_r, &n.text, fonts.ui, color::TEXT, Align::Left);
+                gdi::text(dc, text_r, &n.text, fonts.ui, pal().text, Align::Left);
                 if let Some(bg) = win.ptr.button_bg(&Action::NoticeClose) {
                     gdi::fill(dc, close, bg);
                 }
-                gdi::glyph(dc, close, glyph::CANCEL, fonts.icon_small, color::TEXT_DIM);
+                gdi::glyph(dc, close, glyph::CANCEL, fonts.icon_small, pal().text_dim);
                 win.hits.add(close, Action::NoticeClose);
             }
             // Behind the page/Gecko children (visible while neither covers it).
-            gdi::fill(dc, win.content, color::PAGE);
+            gdi::fill(dc, win.content, pal().page);
             if let Some(f) = &win.find {
                 let r = win.findbar_rect();
-                gdi::fill(dc, r, color::TOOLBAR);
-                gdi::fill(dc, Rect::new(r.l, r.t, r.r, r.t + 1), color::DIVIDER);
+                gdi::fill(dc, r, pal().toolbar);
+                gdi::fill(dc, Rect::new(r.l, r.t, r.r, r.t + 1), pal().divider);
                 let field = Rect::new(m.pad, r.t + (m.findbar_h - m.field_h) / 2, m.pad + m.scale(260), r.t + (m.findbar_h + m.field_h) / 2);
-                gdi::fill(dc, field, color::FIELD);
-                gdi::frame(dc, field, color::FIELD_BORDER);
+                gdi::fill(dc, field, pal().field);
+                gdi::frame(dc, field, pal().field_border);
                 let b = m.button;
                 let by = r.t + (m.findbar_h - b) / 2;
                 let prev = Rect::xywh(field.r + m.scale(6), by, b, b);
@@ -599,16 +588,16 @@ impl App {
                     if let Some(bg) = win.ptr.button_bg(&a) {
                         gdi::fill(dc, br, bg);
                     }
-                    gdi::glyph(dc, br, g, fonts.icon_small, color::TEXT);
+                    gdi::glyph(dc, br, g, fonts.icon_small, pal().text);
                     win.hits.add(br, a);
                 }
                 let close = Rect::xywh(r.r - m.scale(6) - b, by, b, b);
                 if let Some(bg) = win.ptr.button_bg(&Action::FindClose) {
                     gdi::fill(dc, close, bg);
                 }
-                gdi::glyph(dc, close, glyph::CANCEL, fonts.icon_small, color::TEXT);
+                gdi::glyph(dc, close, glyph::CANCEL, fonts.icon_small, pal().text);
                 win.hits.add(close, Action::FindClose);
-                gdi::text(dc, Rect::new(next.r + m.scale(12), r.t, close.l - m.pad, r.b), &f.status, fonts.small, color::TEXT_DIM, Align::Left);
+                gdi::text(dc, Rect::new(next.r + m.scale(12), r.t, close.l - m.pad, r.b), &f.status, fonts.small, pal().text_dim, Align::Left);
             }
             win.back.present(hdc, Rect::from_win(&ps.rcPaint));
             EndPaint(win.hwnd, &ps);
@@ -639,6 +628,19 @@ impl App {
 
     pub(crate) fn paint_page(&mut self, wid: u32) {
         let about = self.about_lines();
+        // Data of Melon's information pages, gathered only for the page shown.
+        let shown = self.win(wid).and_then(|w| w.active_tab()).filter(|t| t.is_native()).and_then(|t| t.internal_page());
+        let sections = match shown {
+            Some(InternalPage::About) => self.about_sections(),
+            Some(InternalPage::Diagnostics) => self.diagnostics_sections(),
+            _ => Vec::new(),
+        };
+        let flag_rows = if shown == Some(InternalPage::Flags) { self.flag_rows() } else { Vec::new() };
+        let (proc_rows, proc_note) =
+            if shown == Some(InternalPage::Processes) { self.proc_rows() } else { (Vec::new(), String::new()) };
+        let engine_summary = self.engine_summary();
+        let connected = matches!(self.link, super::Link::Connected);
+        let system_dark = if shown == Some(InternalPage::Settings) { crate::platform::windows::system_prefers_dark() } else { None };
         let Some(i) = self.win_index(wid) else { return };
         let restore = if self.settings.offer_restore && !self.windows[i].private {
             self.previous_session.as_ref().map(|s| s.tabs.len())
@@ -654,7 +656,7 @@ impl App {
             let rc = client_rect(win.page);
             let dc = win.page_back.prepare(hdc, rc.w(), rc.h());
             win.page_hits.clear();
-            gdi::fill(dc, rc, color::PAGE);
+            gdi::fill(dc, rc, pal().page);
             let mut ctx = PageCtx {
                 dc,
                 m: &res.m,
@@ -693,9 +695,27 @@ impl App {
                     }
                     Some(InternalPage::Bookmarks) => pages::paint_bookmarks(&mut ctx, &win.bookmarks),
                     Some(InternalPage::Downloads) => pages::paint_downloads(&mut ctx, &self.downloads),
+                    Some(InternalPage::About) => internal::paint_about(
+                        &mut ctx,
+                        &internal::AboutView {
+                            logo: res.logo.as_ref(),
+                            version: env!("CARGO_PKG_VERSION"),
+                            engine: &engine_summary,
+                            sections: &sections,
+                        },
+                    ),
+                    Some(InternalPage::Diagnostics) => internal::paint_diagnostics(&mut ctx, &sections, &self.diag_status),
+                    Some(InternalPage::Flags) => internal::paint_flags(&mut ctx, &flag_rows, connected),
+                    Some(InternalPage::Processes) => internal::paint_processes(&mut ctx, &proc_rows, &proc_note),
                     Some(InternalPage::Settings) => settings::paint(
                         &mut ctx,
                         &SettingsView {
+                            theme: self.settings.theme,
+                            accent: &self.settings.accent,
+                            auto_light: self.settings.auto_light,
+                            auto_dark: self.settings.auto_dark,
+                            system_dark,
+                            dark_now: pal().dark,
                             engines: &self.engines,
                             remember_history: self.settings.remember_history,
                             offer_restore: self.settings.offer_restore,
@@ -727,6 +747,8 @@ impl App {
                 self.windows[i].history_truncated = list.len() >= 500;
                 self.windows[i].history = list;
             }
+            Some(p @ (InternalPage::Flags | InternalPage::Processes)) => self.request_page_data(p),
+            Some(InternalPage::Diagnostics) => self.diag_status.clear(),
             _ => {}
         }
         self.invalidate_page(wid);

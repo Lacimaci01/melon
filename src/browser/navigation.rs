@@ -41,10 +41,14 @@ pub fn search_target(query: &str, engines: &SearchEngines, engine_id: Option<&st
 /// (the placeholder asks for input); everything else shows the full URL so
 /// the scheme is always visible.
 pub fn display_url(url: &str) -> &str {
-    if url.is_empty() || url == "about:blank" || url.eq_ignore_ascii_case("melon:newtab") {
-        ""
-    } else {
-        url
+    if url.is_empty() || url == "about:blank" {
+        return "";
+    }
+    match crate::search::InternalPage::parse(url) {
+        Some(crate::search::InternalPage::NewTab) => "",
+        // Melon's own pages show their canonical melon:// address.
+        Some(page) => page.url(),
+        None => url,
     }
 }
 
@@ -96,6 +100,9 @@ mod tests {
     fn display_and_host() {
         assert_eq!(display_url(""), "");
         assert_eq!(display_url("melon:newtab"), "");
+        assert_eq!(display_url("melon://home"), "");
+        assert_eq!(display_url("melon:history"), "melon://history");
+        assert_eq!(display_url("melon://flags"), "melon://flags");
         assert_eq!(display_url("https://a.example/x"), "https://a.example/x");
         assert_eq!(host_of("https://user@a.example:8080/x?y"), Some("a.example:8080"));
         assert_eq!(host_of("about:blank"), None);

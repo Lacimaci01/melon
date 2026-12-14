@@ -10,9 +10,11 @@
 //! the state is never aliased.
 
 mod actions;
+mod appearance;
 pub mod bench;
 mod events;
 mod input;
+mod internal_pages;
 mod window;
 
 use std::cell::RefCell;
@@ -42,7 +44,7 @@ use crate::storage::Database;
 use crate::ui::gdi::{Fonts, Logo};
 use crate::ui::pages::DownloadItem;
 use crate::ui::popup::Popup;
-use crate::ui::theme::{Metrics, color};
+use crate::ui::theme::{Metrics, pal};
 
 pub(crate) use window::Win;
 
@@ -56,6 +58,8 @@ pub(crate) const DEFER_FOCUS: usize = 3;
 
 const TIMER_SAVE: usize = 1;
 pub(crate) const TIMER_BENCH: usize = 2;
+pub(crate) const TIMER_THEME: usize = 3;
+pub(crate) const TIMER_PROCS: usize = 4;
 const SAVE_DELAY_MS: u32 = 1000;
 
 const CLASS_MAIN: &str = "MelonWindow";
@@ -165,7 +169,10 @@ pub(crate) struct App {
     pub engine: Option<EngineProcess>,
     pub link: Link,
     pub gecko_version: String,
+    /// The firefox.exe Melon started (Gecko's launcher process).
     pub engine_pid: u32,
+    /// Gecko's main (browser) process, as the engine reports it.
+    pub gecko_pid: u32,
     pub windows: Vec<Win>,
     pub msg_hwnd: HWND,
     pub hinstance: HINSTANCE,
@@ -187,11 +194,40 @@ pub(crate) struct App {
     pub db_notice: Option<String>,
     /// Engine window 1's HWND while no normal window is open to hold it.
     pub main_gecko_hwnd: Option<usize>,
+    /// Engine preference values last reported (melon://flags).
+    pub flag_values: HashMap<String, Option<crate::browser::engine::PrefValue>>,
+    /// Gecko process samples (melon://processes).
+    pub procs: internal_pages::ProcState,
+    /// Status line of melon://diagnostics.
+    pub diag_status: String,
 }
 
 thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
-    static FIELD_BRUSH: HBRUSH = unsafe { CreateSolidBrush(color::FIELD) };
+    /// Background brush of the EDIT controls, in the current palette's
+    /// field color; created on first use after each theme change.
+    static FIELD_BRUSH: std::cell::Cell<HBRUSH> = const { std::cell::Cell::new(std::ptr::null_mut()) };
+}
+
+pub(crate) fn field_brush() -> HBRUSH {
+    FIELD_BRUSH.with(|b| {
+        if b.get().is_null() {
+            // SAFETY: plain GDI object creation.
+            b.set(unsafe { CreateSolidBrush(pal().field) });
+        }
+        b.get()
+    })
+}
+
+/// Drops the EDIT background brush after the palette changed.
+pub(crate) fn reset_field_brush() {
+    FIELD_BRUSH.with(|b| {
+        let old = b.replace(std::ptr::null_mut());
+        if !old.is_null() {
+            // SAFETY: our own brush; no control keeps it past WM_CTLCOLOREDIT.
+            unsafe { windows_sys::Win32::Graphics::Gdi::DeleteObject(old) };
+        }
+    });
 }
 
 thread_local! {
@@ -301,6 +337,7 @@ pub fn run(opts: Options) -> i32 {
         link: Link::Starting,
         gecko_version: String::new(),
         engine_pid: 0,
+        gecko_pid: 0,
         windows: Vec::new(),
         msg_hwnd,
         hinstance,
@@ -320,10 +357,15 @@ pub fn run(opts: Options) -> i32 {
         next_private_id: 2,
         db_notice,
         main_gecko_hwnd: None,
+        flag_values: HashMap::new(),
+        procs: Default::default(),
+        diag_status: String::new(),
     };
     APP.with(|cell| *cell.borrow_mut() = Some(app));
 
     let opened = with_app(|app| {
+        // The palette is set before the first window paints.
+        app.apply_theme(false);
         // The engine starts first so commands from the first window are
         // queued for it; it connects while the window paints.
         app.start_engine();
@@ -530,9 +572,9 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
             WM_ERASEBKGND => return 1,
             WM_CTLCOLOREDIT => {
                 let dc = wparam as HDC;
-                SetTextColor(dc, color::TEXT);
-                SetBkColor(dc, color::FIELD);
-                return FIELD_BRUSH.with(|b| *b) as LRESULT;
+                SetTextColor(dc, pal().text);
+                SetBkColor(dc, pal().field);
+                return field_brush() as LRESULT;
             }
             WM_GETMINMAXINFO => {
                 let mmi = &mut *(lparam as *mut MINMAXINFO);
@@ -562,9 +604,9 @@ unsafe extern "system" fn page_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
             WM_ERASEBKGND => return 1,
             WM_CTLCOLOREDIT => {
                 let dc = wparam as HDC;
-                SetTextColor(dc, color::TEXT);
-                SetBkColor(dc, color::FIELD);
-                return FIELD_BRUSH.with(|b| *b) as LRESULT;
+                SetTextColor(dc, pal().text);
+                SetBkColor(dc, pal().field);
+                return field_brush() as LRESULT;
             }
             _ => {}
         }
@@ -705,7 +747,8 @@ impl App {
     }
 
     pub(crate) fn start_engine(&mut self) {
-        let cfg = EngineConfig::new(&self.paths.gecko_dir, &self.paths.engine_dir, &self.paths.engine_profile);
+        let mut cfg = EngineConfig::new(&self.paths.gecko_dir, &self.paths.engine_dir, &self.paths.engine_profile);
+        cfg.prefs = self.startup_prefs();
         let target = self.msg_hwnd as usize;
         let notify = Box::new(move || {
             // SAFETY: posting to a window handle is safe even if it is gone.
@@ -755,6 +798,8 @@ impl App {
                 self.save_now();
             }
             TIMER_BENCH => self.bench_tick(),
+            TIMER_THEME => self.apply_theme(false),
+            TIMER_PROCS => self.procs_tick(),
             _ => {}
         }
     }

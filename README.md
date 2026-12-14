@@ -4,7 +4,8 @@ A fast, minimal web browser for Windows 10 and 11 (x64). The user interface, bro
 storage are native Rust and Win32. Pages are rendered by **Gecko**, Mozilla's engine, running
 as a separate process tree. No Chromium, Blink, CEF, Electron or WebKit.
 
-* Dark theme, no animations, native controls.
+* Dark and light themes (or follow Windows, or switch by time of day), an accent color, no
+  animations, native controls.
 * `melon.exe` is about 2.5 MB and uses about 2.5 MB of private memory itself; the rest is
   Gecko's (see [Performance](docs/PERFORMANCE.md)).
 * Gecko's security stays intact: TLS validation, certificate error pages, HSTS, HTTPS-First,
@@ -46,8 +47,26 @@ runtime; distributing Melon needs an unbranded Gecko build (see [Building](docs/
 * **Session restore**: the session is saved continuously but restored only when you click
   **Restore Previous Session** on the start page. A damaged session is discarded, never a
   crash.
-* **History, bookmarks, downloads, settings**: native pages (`melon:history`,
-  `melon:bookmarks`, `melon:downloads`, `melon:settings`). Clear browsing data from settings.
+* **Appearance** (Settings): Light (white page, light grey surfaces, dark text), Dark, System
+  (follows the Windows app mode and switches when it changes) or Automatic (light and dark
+  times, in 30-minute steps). Eight accent colors for focus rings, checked boxes, primary
+  buttons, the load bar and the check boxes, radio buttons and sliders inside web pages. Pages
+  get the theme through `prefers-color-scheme`.
+* **`melon://` pages**, drawn natively:
+
+  | Address | Page |
+  |---|---|
+  | `melon://home` | Start page |
+  | `melon://settings` | Settings |
+  | `melon://history` | Browsing history |
+  | `melon://downloads` | Downloads |
+  | `melon://bookmarks` | Bookmarks |
+  | `melon://diagnostics` | Version, memory, startup times, engine, system and settings, with **Copy report** |
+  | `melon://about` | Version information and links to the [GitHub repository](https://github.com/Lacimaci01/melon) |
+  | `melon://flags` | Experimental features: Gecko preferences with Default / On / Off |
+  | `melon://processes` | Process manager (Shift+Esc): every process with memory and CPU, and **End process** for web content |
+
+  The older `melon:history` form still works. Clear browsing data from settings.
 * **Private browsing**: Ctrl+Shift+P opens a private window (separate cookies and storage;
   nothing written to history or the session).
 * **PDF** through Gecko's built-in pdf.js.
@@ -69,6 +88,7 @@ runtime; distributing Melon needs an unbranded Gecko build (see [Building](docs/
 | Esc | Stop loading |
 | Ctrl+D | Bookmark the page |
 | Ctrl+H / Ctrl+Shift+O / Ctrl+J | History / bookmarks / downloads |
+| Shift+Esc | Processes (melon://processes) |
 | Ctrl+Shift+P | Private window |
 | Ctrl+F, F3 | Find in page, next match |
 | Ctrl+Plus / Ctrl+Minus / Ctrl+0 | Zoom in / out / reset |
@@ -108,8 +128,9 @@ runtime; distributing Melon needs an unbranded Gecko build (see [Building](docs/
 ## Repository layout
 
 ```
-src/        Rust: app (window, input, events), browser (tabs, history, session, engine IPC),
-            search, storage (SQLite), ui (GDI drawing, pages), platform (Win32)
+src/        Rust: app (window, input, events, appearance, melon:// page data), browser (tabs,
+            history, session, engine IPC), search, storage (SQLite), ui (GDI drawing, pages,
+            theme palettes), platform (Win32)
 engine/     the Gecko engine host: application.ini, chrome, modules, default preferences
 benches/    microbenchmarks (core.rs) and local test pages for scripts/bench.ps1
 scripts/    setup-runtime.ps1, bench.ps1, package.ps1, gen_tlds.py, make_icon.py

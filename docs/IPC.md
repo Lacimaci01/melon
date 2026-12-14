@@ -71,6 +71,10 @@ so the UI thread never blocks on the socket.
 | `close_window` | `window` | Destroys that window's tabs and closes it (never window 1). |
 | `clear_data` | `cookies`, `cache` | Clears Gecko-side cookies and site storage and/or caches; answered by `data_cleared`. |
 | `ping` | `window`, `seq` | Answered by `pong` after the window's next animation frame (benchmarks). |
+| `set_prefs` | `prefs`, `clear` | Sets preferences (`prefs`: name to boolean, integer or short string) and resets the names in `clear` to their defaults. Only the names in the engine's `MELON_PREFS` list are accepted: the theme and accent prefs and those of melon://flags. Also updates the engine window's `melon-theme` attribute. |
+| `get_prefs` | `names` | Answered by `prefs`. |
+| `proc_info` | | Answered by `proc_info` with Gecko's processes (melon://processes). |
+| `kill_process` | `pid` | Ends a web content process (types `web`, `webIsolated`, `webServiceWorker`, `withCoopCoep`, `file`; anything else is refused), then sends a fresh `proc_info`. |
 | `shutdown` | | Quits the engine. |
 
 ## Events (engine to Melon)
@@ -96,6 +100,8 @@ so the UI thread never blocks on the socket.
 | `find_result` / `find_count` | `id`, `found` / `current`, `total` | Find in page results. |
 | `data_cleared` | `failed` | Reply to `clear_data`; `failed` holds the `nsIClearDataService` flags that failed (0: all cleared). |
 | `pong` | `seq` | Reply to `ping`. |
+| `prefs` | `values` | Reply to `get_prefs`: name to value, `null` for a pref without a value. |
+| `proc_info` | `processes` | Reply to `proc_info`. One entry per process, the main process first: `pid`, `type` (Gecko's process type), `origin` (site of an isolated content process), `memory` (bytes), `cpu` (CPU time, ns), `tabs` (Melon tab ids whose top-level page runs there). |
 
 ## Diagnostics
 

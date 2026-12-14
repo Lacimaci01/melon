@@ -132,9 +132,35 @@ Both run the same engine host code. Only `engine/bootstrap/` differs.
 * **Native pages.** These pages are drawn by Rust and need no engine:
   * the new-tab/start page: the logo, a search field (a native EDIT control on the page
     window, which takes the focus in a new tab) and the **Restore Previous Session** button,
-  * `melon:history`, `melon:bookmarks`, `melon:downloads`, `melon:settings`.
+  * `melon://history`, `melon://bookmarks`, `melon://downloads`, `melon://settings`,
+    `melon://about`, `melon://diagnostics`, `melon://flags` and `melon://processes`
+    (`melon://home` is the start page; the older `melon:name` form still parses).
 
   While one of them is active, the Gecko window is hidden.
+* **Theme.** The UI colors are one `Palette` (`src/ui/theme.rs`): dark, light, and an accent
+  that colors focus rings, checked boxes, primary buttons and the load bar. Graphite, the
+  default accent, keeps the original neutral greys. `src/app/appearance.rs` resolves the mode
+  (System reads `AppsUseLightTheme` and reacts to `WM_SETTINGCHANGE` "ImmersiveColorSet";
+  Automatic arms a timer for the next switch, at most an hour ahead, and re-checks on
+  `WM_TIMECHANGE`), swaps the palette, recreates the EDIT background brush, sets the DWM frame
+  attributes and repaints. The engine gets the same choice as preferences (`set_prefs`, and in
+  user.js at start): `layout.css.prefers-color-scheme.content-override` for pages,
+  `ui.systemUsesDarkTheme` for its own widgets (the `<select>` dropdown) and, for a colored
+  accent, `widget.non-native-theme.use-theme-accent` plus `ui.accentcolor`. Without the first
+  of these two, page form controls keep Gecko's stand-in blue (#0060df) whatever
+  `ui.accentcolor` says (tested).
+* **melon://flags** sets Gecko preferences from a fixed list in `src/config.rs` (each exists in
+  the shipped runtime). A choice is stored as `flag.<id>` in SQLite, written to user.js at
+  every engine start and sent with `set_prefs`; "Default" clears the user value. The page
+  shows the value the engine reports (`get_prefs`). The engine refuses names outside its own
+  list (`MELON_PREFS` in `Engine.sys.mjs`).
+* **melon://processes** asks the engine for `ChromeUtils.requestProcInfo()` every 2 seconds
+  while the page is shown. Tabs are matched to processes the way Firefox's about:processes
+  does it (a `<browser>`'s `outerWindowID`). CPU percent is the CPU time delta over the wall
+  time delta, divided by the logical processor count (share of the whole machine, as in Task
+  Manager). **End process** is offered only for web content processes, and the engine checks
+  the type again before `nsIProcessToolsService.kill`. Their tabs then show Melon's crashed
+  page.
 
 ### 4.2 Security
 

@@ -1,5 +1,6 @@
 //! File locations and persisted settings.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use rusqlite::params;
@@ -7,6 +8,7 @@ use rusqlite::params;
 use crate::browser::session::WindowState;
 use crate::search::{SearchEngine, SearchEngines};
 use crate::storage::{Database, DbResult};
+use crate::ui::theme::{MINUTES_PER_DAY, ThemeMode};
 
 /* ---------------- paths ---------------- */
 
@@ -118,6 +120,11 @@ pub const KEY_SEARCH_DEFAULT: &str = "search.default";
 pub const KEY_REMEMBER_HISTORY: &str = "privacy.remember_history";
 pub const KEY_WINDOW: &str = "window.placement";
 pub const KEY_SESSION_PROMPT: &str = "session.offer_restore";
+pub const KEY_THEME: &str = "appearance.theme";
+pub const KEY_ACCENT: &str = "appearance.accent";
+pub const KEY_AUTO_LIGHT: &str = "appearance.auto_light";
+pub const KEY_AUTO_DARK: &str = "appearance.auto_dark";
+const FLAG_PREFIX: &str = "flag.";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Settings {
@@ -125,11 +132,30 @@ pub struct Settings {
     /// Show the "Restore Previous Session" button on the start page.
     pub offer_restore: bool,
     pub window: Option<WindowState>,
+    pub theme: ThemeMode,
+    /// An id from `theme::ACCENTS`.
+    pub accent: String,
+    /// Automatic theme: light from this time, minutes after local midnight.
+    pub auto_light: u16,
+    /// Automatic theme: dark from this time.
+    pub auto_dark: u16,
+    /// Experimental features the user switched on or off (melon://flags),
+    /// by flag id. Flags not in here keep the engine's default.
+    pub flags: BTreeMap<String, bool>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { remember_history: true, offer_restore: true, window: None }
+        Self {
+            remember_history: true,
+            offer_restore: true,
+            window: None,
+            theme: ThemeMode::Dark,
+            accent: crate::ui::theme::DEFAULT_ACCENT.to_owned(),
+            auto_light: 7 * 60,
+            auto_dark: 19 * 60,
+            flags: BTreeMap::new(),
+        }
     }
 }
 
@@ -143,17 +169,154 @@ impl Settings {
             s.offer_restore = v != "0";
         }
         s.window = db.get_setting(KEY_WINDOW)?.as_deref().and_then(parse_window);
+        if let Some(m) = db.get_setting(KEY_THEME)?.as_deref().and_then(ThemeMode::parse) {
+            s.theme = m;
+        }
+        if let Some(a) = db.get_setting(KEY_ACCENT)?.filter(|a| crate::ui::theme::ACCENTS.iter().any(|x| x.0 == a)) {
+            s.accent = a;
+        }
+        let minutes = |v: Option<String>| v.and_then(|v| v.parse::<u16>().ok()).filter(|m| *m < MINUTES_PER_DAY);
+        if let Some(m) = minutes(db.get_setting(KEY_AUTO_LIGHT)?) {
+            s.auto_light = m;
+        }
+        if let Some(m) = minutes(db.get_setting(KEY_AUTO_DARK)?) {
+            s.auto_dark = m;
+        }
+        for flag in FLAGS {
+            if let Some(v) = db.get_setting(&format!("{FLAG_PREFIX}{}", flag.id))? {
+                s.flags.insert(flag.id.to_owned(), v == "1");
+            }
+        }
         Ok(s)
     }
 
     pub fn save(&self, db: &Database) -> DbResult<()> {
         db.set_setting(KEY_REMEMBER_HISTORY, if self.remember_history { "1" } else { "0" })?;
         db.set_setting(KEY_SESSION_PROMPT, if self.offer_restore { "1" } else { "0" })?;
+        db.set_setting(KEY_THEME, self.theme.id())?;
+        db.set_setting(KEY_ACCENT, &self.accent)?;
+        db.set_setting(KEY_AUTO_LIGHT, &self.auto_light.to_string())?;
+        db.set_setting(KEY_AUTO_DARK, &self.auto_dark.to_string())?;
+        for flag in FLAGS {
+            let key = format!("{FLAG_PREFIX}{}", flag.id);
+            match self.flags.get(flag.id) {
+                Some(on) => db.set_setting(&key, if *on { "1" } else { "0" })?,
+                None => db.delete_setting(&key)?,
+            }
+        }
         match self.window {
             Some(w) => db.set_setting(KEY_WINDOW, &format_window(&w)),
             None => db.delete_setting(KEY_WINDOW),
         }
     }
+}
+
+/* ---------------- experimental features (melon://flags) ---------------- */
+
+/// The value a flag gives its Gecko preference.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FlagValue {
+    Bool(bool),
+    Int(i32),
+}
+
+/// An experimental feature: a Gecko preference with an "on" and an "off"
+/// value. Every pref here exists in the Gecko runtime Melon ships with.
+#[derive(Clone, Copy, Debug)]
+pub struct Flag {
+    pub id: &'static str,
+    pub title: &'static str,
+    pub description: &'static str,
+    pub pref: &'static str,
+    pub on: FlagValue,
+    pub off: FlagValue,
+    /// Takes effect only when the engine restarts.
+    pub restart: bool,
+}
+
+impl Flag {
+    pub fn value(&self, on: bool) -> FlagValue {
+        if on { self.on } else { self.off }
+    }
+
+    pub fn pref_value(&self, on: bool) -> crate::browser::engine::PrefValue {
+        match self.value(on) {
+            FlagValue::Bool(b) => crate::browser::engine::PrefValue::Bool(b),
+            FlagValue::Int(i) => crate::browser::engine::PrefValue::Int(i),
+        }
+    }
+
+    /// Whether an engine value means "on" (None: neither value, or unset).
+    pub fn engine_is_on(&self, v: &crate::browser::engine::PrefValue) -> Option<bool> {
+        match v {
+            crate::browser::engine::PrefValue::Bool(b) => self.is_on(FlagValue::Bool(*b)),
+            crate::browser::engine::PrefValue::Int(i) => self.is_on(FlagValue::Int(*i)),
+            crate::browser::engine::PrefValue::Str(_) => None,
+        }
+    }
+
+    /// Whether an engine value means "on" (None: neither value).
+    pub fn is_on(&self, v: FlagValue) -> Option<bool> {
+        if v == self.on {
+            Some(true)
+        } else if v == self.off {
+            Some(false)
+        } else {
+            None
+        }
+    }
+}
+
+pub const FLAGS: &[Flag] = &[
+    Flag {
+        id: "smooth-scrolling",
+        title: "Smooth scrolling",
+        description: "Animate scrolling with the mouse wheel and keyboard. Off scrolls in plain steps.",
+        pref: "general.smoothScroll",
+        on: FlagValue::Bool(true),
+        off: FlagValue::Bool(false),
+        restart: false,
+    },
+    Flag {
+        id: "global-privacy-control",
+        title: "Global Privacy Control",
+        description: "Send the Sec-GPC signal, asking websites not to sell or share your data.",
+        pref: "privacy.globalprivacycontrol.enabled",
+        on: FlagValue::Bool(true),
+        off: FlagValue::Bool(false),
+        restart: false,
+    },
+    Flag {
+        id: "block-audible-autoplay",
+        title: "Block autoplay with sound",
+        description: "Media with sound waits for a click before it plays. Muted media still autoplays.",
+        pref: "media.autoplay.default",
+        on: FlagValue::Int(1),
+        off: FlagValue::Int(0),
+        restart: false,
+    },
+    Flag {
+        id: "resist-fingerprinting",
+        title: "Resist fingerprinting",
+        description: "Report generic values (time zone, screen size, fonts) to pages. Some sites may break.",
+        pref: "privacy.resistFingerprinting",
+        on: FlagValue::Bool(true),
+        off: FlagValue::Bool(false),
+        restart: false,
+    },
+    Flag {
+        id: "software-rendering",
+        title: "Software rendering",
+        description: "Draw pages on the CPU instead of the GPU. Use it when pages draw wrongly.",
+        pref: "gfx.webrender.software",
+        on: FlagValue::Bool(true),
+        off: FlagValue::Bool(false),
+        restart: true,
+    },
+];
+
+pub fn flag(id: &str) -> Option<&'static Flag> {
+    FLAGS.iter().find(|f| f.id == id)
 }
 
 pub fn format_window(w: &WindowState) -> String {
@@ -216,9 +379,39 @@ mod tests {
             remember_history: false,
             offer_restore: false,
             window: Some(WindowState { x: -8, y: 0, width: 1280, height: 900, maximized: true }),
+            theme: ThemeMode::Auto,
+            accent: "teal".into(),
+            auto_light: 6 * 60 + 30,
+            auto_dark: 21 * 60,
+            flags: [("smooth-scrolling".to_owned(), false), ("global-privacy-control".to_owned(), true)].into(),
         };
         s.save(&db).unwrap();
         assert_eq!(Settings::load(&db).unwrap(), s);
+        // A flag back at its default is removed, not stored as a value.
+        let mut s2 = s.clone();
+        s2.flags.remove("smooth-scrolling");
+        s2.save(&db).unwrap();
+        assert_eq!(Settings::load(&db).unwrap().flags.len(), 1);
+        // Invalid stored values fall back to the defaults.
+        db.set_setting(KEY_THEME, "sepia").unwrap();
+        db.set_setting(KEY_ACCENT, "neon").unwrap();
+        db.set_setting(KEY_AUTO_LIGHT, "9999").unwrap();
+        let d = Settings::default();
+        let l = Settings::load(&db).unwrap();
+        assert_eq!((l.theme, l.accent.as_str(), l.auto_light), (d.theme, d.accent.as_str(), d.auto_light));
+    }
+
+    #[test]
+    fn flags_are_unique_and_map_both_ways() {
+        let mut ids = std::collections::HashSet::new();
+        for f in FLAGS {
+            assert!(ids.insert(f.id), "duplicate {}", f.id);
+            assert_ne!(f.on, f.off);
+            assert_eq!(f.is_on(f.value(true)), Some(true));
+            assert_eq!(f.is_on(f.value(false)), Some(false));
+            assert_eq!(flag(f.id).map(|x| x.pref), Some(f.pref));
+        }
+        assert_eq!(flag("block-audible-autoplay").unwrap().is_on(FlagValue::Int(5)), None);
     }
 
     #[test]
