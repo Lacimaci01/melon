@@ -9,6 +9,12 @@
         windowtype="melon:engine"
         title="Melon Engine"
         width="800" height="600">
+  <!-- Toolkit's theme, loaded first as in Firefox's browser.xhtml. The popups
+       Gecko creates in this document carry their look in it: the <select>
+       dropdown (#ContentSelectDropdown), the date/time picker panel, menu
+       items. Without it those popups have no background and show each item's
+       label twice. engine.css comes after it and wins. -->
+  <html:link rel="stylesheet" href="chrome://global/skin/global.css"/>
   <html:link rel="stylesheet" href="chrome://melon-engine/content/engine.css"/>
   <script src="chrome://global/content/customElements.js"/>
   <script src="chrome://melon-engine/content/engine.js"/>

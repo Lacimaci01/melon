@@ -198,6 +198,13 @@ supplies, all verified in the running browser:
   long as `application.ini`'s Version and BuildID are unchanged, even when the files changed.
   Melon records the engine files (path, size, modification time) in the engine profile and
   removes `startupCache` when they differ, so an updated engine never runs stale code.
+* **Page popups.** Gecko builds the popups a page opens in the engine's chrome document: the
+  `<select>` dropdown (`#ContentSelectDropdown`) and the date/time picker panel. Their look
+  comes from toolkit's theme, `chrome://global/skin/global.css`, which Firefox's
+  `browser.xhtml` loads first. Without it the dropdown had no background, showed every option
+  twice and ignored clicks. `engine.xhtml` loads it ahead of `engine.css` (tested with real
+  mouse and keyboard input: the dropdown draws, follows the pointer and selects; the date
+  picker draws and sets the value).
 * **HTTPS-First fallback.** When a new navigation cancels a pending HTTPS-First attempt for an
   `http://` address, Gecko 153 still starts the `http://` fallback, which replaces the new
   navigation. The engine remembers which plain-http loads a navigation replaced. A top-level
